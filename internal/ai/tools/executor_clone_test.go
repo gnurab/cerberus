@@ -1,0 +1,61 @@
+package tools
+
+import "testing"
+
+func TestPulseToolExecutorCloneIsolatesSessionState(t *testing.T) {
+	creator := &mockPatrolFindingCreator{}
+	proposer := &mockPatrolObserverProposer{}
+	resolved := &mockResolvedContext{}
+
+	original := NewPulseToolExecutor(ExecutorConfig{})
+	original.SetContext("node", "node-1")
+	original.SetOrgID("tenant-a")
+	original.SetResolvedContext(resolved)
+	original.SetPatrolFindingCreator(creator)
+	original.SetPatrolObserverProposer(proposer)
+
+	clone := original.Clone()
+	if clone == nil {
+		t.Fatal("Clone() returned nil")
+	}
+	if clone == original {
+		t.Fatal("Clone() returned the original executor")
+	}
+	if clone.GetResolvedContext() != nil {
+		t.Fatal("Clone() should start without a session-scoped resolved context")
+	}
+	if clone.GetPatrolFindingCreator() != creator {
+		t.Fatal("Clone() should retain patrol creator availability for the new run")
+	}
+	if clone.GetPatrolObserverProposer() != proposer {
+		t.Fatal("Clone() should retain patrol observer proposer availability for the new run")
+	}
+	if clone.targetType != original.targetType || clone.targetID != original.targetID {
+		t.Fatalf("Clone() lost base execution context: got %q/%q", clone.targetType, clone.targetID)
+	}
+	if clone.orgID != original.orgID {
+		t.Fatalf("Clone() orgID = %q, want %q", clone.orgID, original.orgID)
+	}
+
+	clone.SetContext("vm", "vm-201")
+	if original.targetType != "node" || original.targetID != "node-1" {
+		t.Fatalf("original context mutated after clone update: got %q/%q", original.targetType, original.targetID)
+	}
+}
+
+func TestPulseToolExecutorCloneDoesNotSharePatrolCreatorSlot(t *testing.T) {
+	creator := &mockPatrolFindingCreator{}
+
+	original := NewPulseToolExecutor(ExecutorConfig{})
+	original.SetPatrolFindingCreator(creator)
+
+	clone := original.Clone()
+	clone.SetPatrolFindingCreator(nil)
+
+	if original.GetPatrolFindingCreator() != creator {
+		t.Fatal("clearing patrol creator on clone mutated the original executor")
+	}
+	if clone.GetPatrolFindingCreator() != nil {
+		t.Fatal("clone patrol creator should be independently mutable")
+	}
+}

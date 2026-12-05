@@ -1,0 +1,281 @@
+> **Hinweis / Note:** Diese Hilfeseite stammt aus Pulse 6.10.0, auf dem Cerberus basiert. Befehle, Image-Namen und Links können sich noch auf das Original beziehen. — This help page comes from upstream Pulse 6.10.0; commands, image names and links may still refer to the original.
+
+# Operational Trust
+
+Operational Trust is Cerberus v6's shared model for answering five operator
+questions:
+
+1. What needs attention now?
+2. What evidence supports that conclusion?
+3. Is the affected resource protected by usable recovery history?
+4. What changed in the issue lifecycle?
+5. Can Cerberus offer a narrow action, and did fresh evidence verify its result?
+
+Alerts, the Patrol attention queue, navigation counts, attached availability
+checks, notifications, protection posture, and governed actions project the
+same canonical records. None of those views owns a second writable lifecycle.
+
+## Lifecycle states
+
+| State | Operator meaning |
+| :--- | :--- |
+| `observing` | Evidence is being confirmed. This is not yet active work. |
+| `open` | Current evidence supports an operational issue. |
+| `acknowledged` | An operator has seen the issue. The issue is not resolved. |
+| `suppressed` | The issue is temporarily removed from active attention with an actor, reason, and bounded expiry. |
+| `resolving` | Recovery evidence exists, but the detector has not yet confirmed normal health. |
+| `resolved` | Fresh detector evidence confirms that the issue no longer applies. |
+| `stale` | The prior issue remains relevant, but its collection evidence is no longer current. |
+| `unknown` | Permissions, completeness, provider state, or identity prevent a stronger conclusion. |
+
+Missing observations never resolve an open record. Collector disconnects move
+existing work to `stale`; permission or provider uncertainty moves it to
+`unknown`. A successful action result also does not close a record. Only fresh
+detector evidence can confirm recovery.
+
+Acknowledgement is reversible and does not reduce the active issue truth.
+Suppression requires a non-empty reason of at most 240 characters and an expiry
+no more than 30 days in the future. The Patrol UI offers shorter 1-hour,
+24-hour, and 7-day choices by default.
+
+## Evidence
+
+Every evidence envelope records:
+
+- a stable opaque evidence ID;
+- provider, collector, and optional provider instance;
+- one canonical resource ID or one unresolved provider-scoped reference;
+- observation, ingestion, and optional validity times;
+- completeness, confidence, and permission state;
+- an optional bounded payload reference and identity-correlation proof.
+
+`fresh`, `complete`, and `confirmed` are independent dimensions. Partial,
+denied, unavailable, stale, inferred, ambiguous, and unknown evidence is
+represented explicitly and never upgraded to healthy by a client.
+
+The attention detail response contains the retained envelopes needed for the
+normal operator journey. An authorized client can request one exact envelope
+through the evidence endpoint. If the record still links the evidence ID but
+its bounded detail has expired, the endpoint returns `410
+attention_evidence_detail_expired`; it does not pretend the evidence never
+existed.
+
+## Protection posture
+
+Protection posture is evaluated server-side per canonical subject resource:
+
+- `protected`: current usable protection satisfies policy;
+- `attention`: protection exists but freshness, verification, or provider
+  outcome needs attention;
+- `unprotected`: sufficient evidence confirms that required protection is
+  absent;
+- `unknown`: identity, history, permissions, or collection coverage cannot
+  support a stronger claim.
+
+The response explains the conclusion, preserves provider-specific state, and
+links the recovery and repository resources involved. Platform tables fetch
+posture in batches of at most 200 resource IDs. They must not issue one network
+request per row.
+
+## Availability
+
+An availability check attaches to an existing unified resource only when an
+explicit link resolves or identity correlation yields exactly one candidate.
+The relationship carries a stable relationship ID and the evidence ID that
+supports it. Every configured check remains a source-owned inventory resource,
+including an attached check. Correlation additionally projects its bounded
+facet onto the matched platform row and detail; it never replaces the check
+identity or copies the check's incident and service identity into the machine.
+Ambiguous and unresolved checks remain visible with their typed correlation
+state.
+
+Availability success is time-bounded. A stale successful observation is
+`stale`, not healthy. A failure enters the same alert lifecycle and Patrol
+attention queue as other detectors.
+
+## Patrol workflow
+
+The normal operator path is:
+
+1. Open Patrol from the monitor shell.
+2. Review the urgency-ordered active queue.
+3. Select an item for impact, next step, resource, evidence, protection, and
+   lifecycle detail.
+4. Acknowledge it, or temporarily suppress it with a reason and expiry.
+5. If an eligible Pulse Pro action is offered, review the server-owned plan,
+   approve it, run it, and inspect execution and verification separately.
+
+A calm state appears only when the lifecycle evaluation succeeded, coverage is
+current, and no active item exists. A failed read or partial coverage never
+becomes a calm claim.
+
+The first governed action is a Docker container restart. It is offered only
+for a uniquely identified container with fresh confirmed unhealthy evidence,
+declared executor readiness, the required authorization scope, and the
+`ai_autofix` entitlement. The action framework owns plan hashing, approval,
+idempotent execution, durable audit, restart reconciliation, and verification.
+
+Background Patrol action plans, including refreshed Patrol plans, stay open for
+approval for 24 hours before expiring. Direct API and interactive action plans
+keep the 5-minute default expiry. Live freshness, policy, and emergency-stop
+checks still run when an approved plan executes.
+
+## API and authorization
+
+Read routes require `monitoring:read` (or legacy `ai:execute`):
+
+- `GET /api/ai/patrol/attention`
+- `GET /api/ai/patrol/attention/summary`
+- `GET /api/ai/patrol/attention/receipts`
+- `GET /api/ai/patrol/attention/{id}`
+- `GET /api/ai/patrol/attention/{id}/evidence/{evidenceId}`
+
+Lifecycle mutations require `monitoring:write` (or legacy `ai:execute`):
+
+- `POST /api/ai/patrol/attention/{id}/acknowledge`
+- `POST /api/ai/patrol/attention/{id}/unacknowledge`
+- `POST /api/ai/patrol/attention/{id}/suppress`
+- `POST /api/ai/patrol/attention/{id}/unsuppress`
+
+Suppression body (maximum 4 KiB):
+
+```json
+{
+  "reason": "Planned host maintenance",
+  "expiresAt": "2026-07-20T08:00:00Z"
+}
+```
+
+Offering and planning a Docker container restart through Patrol attention requires all three action capabilities (`plan`, `approve`, and `execute`) and an active `ai_autofix` entitlement, and is refused in mock mode with HTTP `403` (`attention_action_mock_mode`):
+
+```text
+POST /api/ai/patrol/attention/{id}/actions/restart/plan
+```
+
+Action decision, execution, detail, and audit use `/api/actions`, with separate scope and role checks per stage:
+
+| Endpoint | Token scopes | Session / RBAC capability |
+| :--- | :--- | :--- |
+| `POST /api/actions/plan`, `POST /api/actions/{id}/refresh` | `actions:plan` or `ai:execute` | `plan` on `actions` (or `write` on `ai`) |
+| `GET /api/actions`, `GET /api/actions/pending`, `GET /api/actions/{id}`, `POST /api/actions/{id}/decision` | `actions:approve` or `ai:execute` | `approve` on `actions` (or `admin` on `ai`) |
+| `POST /api/actions/{id}/execute` | `actions:execute` or `ai:execute` | `execute` on `actions` (or `admin` on `ai`) |
+| `POST /api/actions/{id}/force-fail` | `settings:write` (instance-wide, non-org-bound) | Instance administrator plus `execute` on `actions` |
+
+Under the default authorizer (without custom RBAC grants), browser and proxy sessions require administrator privileges for every action capability. Action decisions, execution, and live agent pre-dispatch checks require a human-bound API token (tokens minted by callers without action review or execution authority have action capabilities withheld and return HTTP `403` `action_capability_denied`). Long-running action admission revalidates live session or token revocation and scope changes before execution.
+
+`POST /api/actions/{id}/force-fail` is a local administrator escape hatch for an action wedged in `executing` when its agent never returned durable completion evidence. It only terminalizes the audit record (never sending, resending, or cancelling anything on the agent transport), refuses already-final actions, and is excluded from external agent capabilities and Relay mobile routes.
+
+All IDs are opaque. Clients must path-escape operational-record and evidence
+IDs because canonical IDs can contain `/`, `:`, and provider-specific
+segments.
+
+## Metrics
+
+The `/metrics` listener exposes ten Operational Trust counters and histograms
+under `pulse_operational_trust_*` (`internal/operationaltrust/metrics.go`).
+Labels use closed, low-cardinality vocabularies. Resource IDs, evidence IDs,
+provider-instance names, actors, and destination IDs never appear as labels:
+
+| Metric | Type | Labels / bounded values |
+| :--- | :--- | :--- |
+| `pulse_operational_trust_observation_to_open_seconds` | Histogram | None (elapsed seconds from first observation to open record) |
+| `pulse_operational_trust_open_to_notification_enqueue_seconds` | Histogram | None (elapsed seconds from open transition to notification enqueue) |
+| `pulse_operational_trust_evidence_observations_total` | Counter | `source` (bounded provider or `other`), `state` (`current`, `stale`, `unknown`, `partial`, `unavailable`, `partial_permission`, `denied`) |
+| `pulse_operational_trust_identity_correlations_total` | Counter | `outcome` (`attached`, `standalone`, `ambiguous`, `unresolved`, `other`) |
+| `pulse_operational_trust_protection_posture_evaluations_total` | Counter | `state` (`protected`, `attention`, `unprotected`, `unknown`, `other`) |
+| `pulse_operational_trust_protection_posture_evaluation_failures_total` | Counter | `reason` (`invalid_policy`, `invalid_posture`, `store`, `provider`, `other`) |
+| `pulse_operational_trust_notification_delivery_total` | Counter | `outcome` (`queued`, `retry`, `sent`, `failed`, `dead_letter`, `cancelled`, `other`) |
+| `pulse_operational_trust_active_count_mismatch_total` | Counter | None (canonical active count vs attention projection mismatches) |
+| `pulse_operational_trust_action_offers_total` | Counter | `eligibility` (`eligible`, `ineligible`, `unknown`, `other`) |
+| `pulse_operational_trust_action_verification_total` | Counter | `outcome` (`pending`, `confirmed`, `contradicted`, `inconclusive`, `timed_out`, `not_attempted`, `other`) |
+
+Useful alerts include:
+
+- sustained growth in `pulse_operational_trust_active_count_mismatch_total`
+- `pulse_operational_trust_notification_delivery_total` with `outcome` `failed` or `dead_letter`
+- growing `stale`, `unavailable`, `denied`, `partial_permission`, or `partial` counts in `pulse_operational_trust_evidence_observations_total`
+- `ambiguous` or `unresolved` outcomes in `pulse_operational_trust_identity_correlations_total`
+- `contradicted`, `inconclusive`, or `timed_out` outcomes in `pulse_operational_trust_action_verification_total`
+
+## Upgrade and compatibility
+
+Operational Trust migrations are additive. Existing alert, notification,
+recovery, relationship, availability, and action records are normalized on
+read or migrated in their owning stores. Read-side compatibility fields remain
+supported where older clients need them, but new writes go only through the
+canonical lifecycle, recovery, unified-resource, notification, and action
+owners.
+
+The Pulse Mobile primary backlog uses `/api/ai/patrol/attention` and preserves
+operational record, evidence, and action-verification identity until Cerberus
+Mobile retires on 31 March 2027. Its old finding shape is now a local display
+adapter, not a writable source of truth.
+
+Before upgrading:
+
+1. Record the running version, edition and deployment configuration. Keep a
+   consistent private backup of the actual data directory, matching encryption
+   and audit signing keys, and any external stores; use the
+   [full-state recovery guidance](MIGRATION.md#full-state-recovery), not a copy
+   of a live database file or a configuration-only export.
+2. Check the existing service account and persistent mounts through the normal
+   deployment configuration. Do not broaden permissions or replace keys to
+   make an upgrade check pass.
+3. Keep independent monitoring and alert coverage available during the update.
+   For affected freeze-enabled Proxmox backups, preserve the separate
+   [guest-safety precaution](VM_DISK_MONITORING.md#backup-safety).
+4. Keep the previous binary or image and its matching data backup until
+   recovery is checked. Reverting a binary does not reverse data migrations;
+   follow the deployment's [update and rollback guidance](AUTO_UPDATE.md#rollback).
+
+### Read-only checks after upgrading
+
+Use an existing authenticated browser session and ordinary collection. These
+checks inspect existing evidence; they do not require a new incident or a
+change to a workload, notification queue or alert lifecycle.
+
+1. Check the running server version and edition, then the normal connection
+   health and observation times. Compare the same connection, resource and time
+   range before and after the upgrade; reused names or VMIDs are not identity.
+2. Compare the Patrol navigation count with the active queue using the same
+   organisation, access scope and filters. Open an existing item, if present,
+   and inspect its resource, lifecycle, evidence and protection detail. An
+   empty queue does not establish complete or healthy collection.
+3. Confirm that retained evidence still shows its observation time and any
+   stale, denied, partial or unknown state. Do not disconnect a collector or
+   induce a fault to obtain a test case. A successful task or action is not
+   fresh detector evidence of recovery, guest thaw or a tested restore.
+4. Inspect **Recent delivery activity** in **Alerts → Notifications**
+   (`/alerts/notifications`) and existing failed delivery details, if any,
+   while using **Alerts → History** (`/alerts/history`) for fired and resolved
+   alert timelines. Compare the original alert, queued attempt and
+   recipient's actual message separately: Test success does not establish
+   ordinary, grouped or resolved delivery. Use the
+   [notification checks](TROUBLESHOOTING.md#test-succeeds-but-real-alerts-are-missing)
+   for the actual symptom.
+5. If using Pro actions, inspect existing execution and verification records
+   separately. A successful execution does not establish verified recovery;
+   an unavailable action offer is not by itself a monitoring failure.
+
+**Do not acknowledge, suppress, retry, dismiss or clear records, send a Test,
+or approve or run an action merely to validate an upgrade.** Retry can send a
+real notification, suppression changes active attention, and an offered Docker
+restart changes a workload. These controls remain available for intentional
+operator work, not passive diagnostics. If a check needs an event that has not
+occurred, record it as unverified rather than manufacture one. Exercise those
+paths only in an isolated non-production fixture with synthetic destinations
+and disposable workloads, never against live resources.
+
+Keep any existing metrics listener private; reading through an already
+protected scraper is optional, not a reason to expose a new listener or widen
+network access. Keep authentication, TLS verification and least-privilege
+collection unchanged. Preserve errors and existing delivery/action records;
+share only the affected view, version, time and locally redacted explanation,
+not credentials, full inventories, notification payloads or Debug exports. See
+[safe issue reporting](TROUBLESHOOTING.md#-getting-help).
+
+If a migration fails, stop the upgraded process, preserve the data directory
+and private logs, and use the deployment's recovery procedure with the prior
+release and its matching consistent pre-upgrade data backup. A failed read or
+an empty queue alone is not a reason to restore data. Do not delete lifecycle,
+evidence, notification, recovery or action records to force startup.

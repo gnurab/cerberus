@@ -1,0 +1,279 @@
+import { createUniqueId, For, Show } from 'solid-js';
+import { t } from '@/i18n';
+import RefreshCwIcon from 'lucide-solid/icons/refresh-cw';
+
+import type {
+  NotificationDeliveryLog,
+  NotificationDeliveryLogEntry,
+  Webhook,
+} from '@/api/notifications';
+import { Card } from '@/components/shared/Card';
+import type { AlertEvent } from '@/types/api';
+import {
+  getAlertDeliveryLogFailureClassLabel,
+  getAlertDeliveryLogOutcomeLabel,
+  getAlertDestinationsDeliveryLogDescription,
+} from '@/utils/alertDestinationsPresentation';
+import { formatRelativeTime } from '@/utils/format';
+import { useRelativeTimeNow } from '@/utils/relativeTimeClock';
+
+import { describeAlertEventReason } from './deliveryDiagnosisPresentation';
+
+interface AlertDeliveryLogCardProps {
+  log: NotificationDeliveryLog | null;
+  unavailable: boolean;
+  refreshing: boolean;
+  onRefresh: () => void;
+  webhooks: Webhook[];
+  heldEvents?: AlertEvent[];
+  heldEventsUnavailable?: boolean;
+  refreshingHeldEvents?: boolean;
+}
+
+type DeliveryLogRow =
+  | { kind: 'attempt'; timestamp: string; entry: NotificationDeliveryLogEntry }
+  | { kind: 'held'; timestamp: string; event: AlertEvent };
+
+// mergeDeliveryLogRows interleaves delivery attempts with held-notification
+// events, newest first, so the activity list tells the whole story: what was
+// sent, what failed, and what was deliberately not attempted and why.
+export const mergeDeliveryLogRows = (
+  entries: NotificationDeliveryLogEntry[],
+  heldEvents: AlertEvent[],
+): DeliveryLogRow[] => {
+  const rows: DeliveryLogRow[] = [
+    ...entries.map((entry): DeliveryLogRow => ({
+      kind: 'attempt',
+      timestamp: entry.timestamp,
+      entry,
+    })),
+    ...heldEvents.map((event): DeliveryLogRow => ({
+      kind: 'held',
+      timestamp: event.occurredAt,
+      event,
+    })),
+  ];
+  return rows.sort((a, b) => {
+    const at = new Date(a.timestamp).getTime() || 0;
+    const bt = new Date(b.timestamp).getTime() || 0;
+    return bt - at;
+  });
+};
+
+const WEBHOOK_DESTINATION_PREFIX = 'webhook:';
+
+const outcomeBadgeClasses: Record<NotificationDeliveryLogEntry['outcome'], string> = {
+  sent: 'bg-green-100 text-green-800 dark:bg-green-900/40 dark:text-green-300',
+  retry: 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300',
+  failed: 'bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-300',
+  dead_letter: 'bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-300',
+  cancelled: 'bg-surface-alt text-muted',
+};
+
+export function AlertDeliveryLogCard(props: AlertDeliveryLogCardProps) {
+  const titleId = createUniqueId();
+  // Log rows stay mounted between refreshes and their times never change, so
+  // the age in each row's tooltip reads the shared clock.
+  const now = useRelativeTimeNow();
+  // Destination ids are opaque on purpose (hashes for email/apprise, config
+  // ids for webhooks); only webhook ids can be resolved to a configured name.
+  const destinationLabel = (entry: NotificationDeliveryLogEntry): string => {
+    if (entry.destinationId?.startsWith(WEBHOOK_DESTINATION_PREFIX)) {
+      const webhookId = entry.destinationId.slice(WEBHOOK_DESTINATION_PREFIX.length);
+      const webhook = props.webhooks.find((candidate) => candidate.id === webhookId);
+      if (webhook?.name) return webhook.name;
+    }
+    switch (entry.type) {
+      case 'email':
+        return 'Email';
+      case 'apprise':
+        return 'Apprise';
+      case 'webhook':
+        return 'Webhook';
+      default:
+        return entry.type || 'Destination';
+    }
+  };
+
+  const alertSummary = (entry: NotificationDeliveryLogEntry): string => {
+    if (entry.alertIds.length === 0) {
+      return entry.alertCount === 1 ? '1 alert' : `${entry.alertCount} alerts`;
+    }
+    const [first, ...rest] = entry.alertIds;
+    return rest.length > 0 ? `${first} +${rest.length} more` : first;
+  };
+
+  const entries = () => (props.unavailable ? [] : (props.log?.entries ?? []));
+  const completedRetentionDays = () => props.log?.completedRetentionDays ?? 7;
+  const deadLetterRetentionDays = () => props.log?.deadLetterRetentionDays ?? 30;
+  const rows = () =>
+    mergeDeliveryLogRows(entries(), props.heldEventsUnavailable ? [] : (props.heldEvents ?? []));
+  const attemptsLoading = () => props.refreshing || (!props.log && !props.unavailable);
+  const confirmedEmpty = () =>
+    props.log !== null &&
+    !props.unavailable &&
+    !attemptsLoading() &&
+    !props.heldEventsUnavailable &&
+    !props.refreshingHeldEvents;
+
+  const absoluteTimestamp = (value: string): string => {
+    const parsed = new Date(value);
+    if (Number.isNaN(parsed.getTime())) return value;
+    return parsed.toLocaleString(undefined, {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+  };
+
+  const heldResourceLabel = (event: AlertEvent): string => {
+    const resource = event.resourceName || event.alertId;
+    if (event.alertType) return `${resource} (${event.alertType})`;
+    return resource;
+  };
+
+  return (
+    <Card id="notification-delivery-activity" padding="sm" class="scroll-mt-24 sm:p-4">
+      <div class="flex flex-col gap-3">
+        <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+          <div class="min-w-0">
+            <h3 id={titleId} class="text-sm font-semibold text-base-content">
+              {t('alertf.destinationsDeliveryLogTitle')}
+            </h3>
+            <p class="mt-1 text-sm leading-6 text-muted">
+              {getAlertDestinationsDeliveryLogDescription(
+                completedRetentionDays(),
+                deadLetterRetentionDays(),
+              )}
+            </p>
+          </div>
+          <button
+            type="button"
+            class="inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-md border border-border bg-transparent px-3 py-1.5 text-sm font-medium text-base-content transition hover:bg-surface-hover focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 sm:min-h-0 dark:focus-visible:ring-offset-surface"
+            aria-disabled={props.refreshing}
+            onClick={() => {
+              if (!props.refreshing) props.onRefresh();
+            }}
+          >
+            <RefreshCwIcon class={`h-4 w-4 ${props.refreshing ? 'animate-spin' : ''}`} />
+            {t('alertf.destinationsDeliveryRefreshLabel')}
+          </button>
+        </div>
+
+        <Show when={props.unavailable}>
+          <p class="text-sm text-red-800 dark:text-red-300" role="alert">
+            {t('alertf.destinationsDeliveryLogUnavailable')}
+          </p>
+        </Show>
+        <Show when={props.heldEventsUnavailable}>
+          <p class="text-sm text-red-800 dark:text-red-300" role="alert">
+            {t('alertf.destinationsHeldEventsUnavailable')}
+          </p>
+        </Show>
+        <Show when={attemptsLoading() && entries().length === 0}>
+          <p class="text-sm text-muted" role="status">
+            {t('alertf.destinationsDeliveryLogLoading')}
+          </p>
+        </Show>
+        <Show when={props.refreshingHeldEvents}>
+          <p class="text-sm text-muted" role="status">
+            {t('alertf.destinationsHeldEventsLoading')}
+          </p>
+        </Show>
+        <Show
+          when={rows().length > 0}
+          fallback={
+            <Show when={confirmedEmpty()}>
+              <p class="text-sm text-muted">{t('alertf.destinationsDeliveryLogEmpty')}</p>
+            </Show>
+          }
+        >
+          <ul
+            tabIndex={0}
+            aria-labelledby={titleId}
+            class="max-h-80 divide-y divide-border overflow-y-auto rounded-sm focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500"
+          >
+            <For each={rows()}>
+              {(row) =>
+                row.kind === 'attempt' ? (
+                  <li class="flex flex-col gap-1 py-2">
+                    <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+                      <span
+                        class={`inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-xs font-medium ${outcomeBadgeClasses[row.entry.outcome]}`}
+                      >
+                        {getAlertDeliveryLogOutcomeLabel(row.entry.outcome)}
+                      </span>
+                      <span class="min-w-0 truncate text-sm font-medium text-base-content">
+                        {destinationLabel(row.entry)}
+                      </span>
+                      <span
+                        class="min-w-0 truncate text-sm text-muted"
+                        title={row.entry.alertIds.join(', ')}
+                      >
+                        {alertSummary(row.entry)}
+                      </span>
+                      <time
+                        class="ml-auto shrink-0 text-xs text-muted"
+                        dateTime={row.entry.timestamp}
+                        title={formatRelativeTime(row.entry.timestamp, { now: now() })}
+                      >
+                        {absoluteTimestamp(row.entry.timestamp)}
+                      </time>
+                    </div>
+                    <Show
+                      when={
+                        !row.entry.success && (row.entry.failureClass || row.entry.errorMessage)
+                      }
+                    >
+                      <p class="text-xs leading-5 text-red-700 dark:text-red-300">
+                        <Show when={row.entry.failureClass}>
+                          {(failureClass) => (
+                            <span class="font-medium">
+                              {getAlertDeliveryLogFailureClassLabel(failureClass())}
+                              {row.entry.errorMessage ? ': ' : ''}
+                            </span>
+                          )}
+                        </Show>
+                        {row.entry.errorMessage}
+                      </p>
+                    </Show>
+                  </li>
+                ) : (
+                  <li class="flex flex-col gap-1 py-2" title={row.event.message}>
+                    <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+                      <span
+                        class={`inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-xs font-medium ${
+                          row.event.type === 'notification_deferred'
+                            ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300'
+                            : 'bg-surface-alt text-muted'
+                        }`}
+                      >
+                        {row.event.type === 'notification_deferred' ? 'Deferred' : 'Held'}
+                      </span>
+                      <span class="min-w-0 truncate text-sm font-medium text-base-content">
+                        {heldResourceLabel(row.event)}
+                      </span>
+                      <span class="min-w-0 truncate text-sm text-muted">
+                        {describeAlertEventReason(row.event.reason)}
+                      </span>
+                      <time
+                        class="ml-auto shrink-0 text-xs text-muted"
+                        dateTime={row.event.occurredAt}
+                        title={formatRelativeTime(row.event.occurredAt, { now: now() })}
+                      >
+                        {absoluteTimestamp(row.event.occurredAt)}
+                      </time>
+                    </div>
+                  </li>
+                )
+              }
+            </For>
+          </ul>
+        </Show>
+      </div>
+    </Card>
+  );
+}

@@ -1,0 +1,445 @@
+/*
+ * The Cerberus look. Dealt with tasteskill (design-taste-frontend):
+ *   kind software · palette soot-pale-lime (near-black ground, one pale lime accent; the first two
+ *   palettes were set aside because a light and a green ground fight the crimson mark) · type host
+ *   (Host Grotesk + JetBrains Mono, display 500, tight tracking) · radius sharp (4/6/8) · hero split
+ *   · ground topglow · buttons arrow.
+ * The palette's tokens are mapped onto the app's own theme variables, so every page takes them.
+ * Loaded after index.css.
+ */
+
+:root {
+  --font-sans: 'Host Grotesk Variable', 'Host Grotesk', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+  --default-font-family: var(--font-sans);
+  --default-mono-font-family: var(--font-mono);
+
+  /* tasteskill motion tokens (references/motion.md) */
+  --m-in: 150ms;
+  --m-out: 120ms;
+  --m-press: 90ms;
+  --m-panel: 200ms;
+  --m-slide: 240ms;
+  --m-count: 1000ms;
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --m-ease-enter: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+html {
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+.dark {
+  /* the palette as start.mjs printed it */
+  --p-bg: #0f0f0f;
+  --p-surface: #1a1a1a;
+  --p-ink: #ffffff;
+  --p-muted: #8f8f8f;
+  --p-accent: #dafa9c;
+  --p-accent-ink: #0f0f0f;
+
+  /* what the kit's parts (diagram.css) read */
+  --bg: var(--p-bg);
+  --card: #151515;
+  --ink: var(--p-ink);
+  --muted: var(--p-muted);
+  --accent: var(--p-accent);
+  --accent-ink: var(--p-accent-ink);
+  --font-text: var(--font-sans);
+  --r-sm: 4px;
+  --r-md: 6px;
+  --r-lg: 8px;
+
+  /* the app's semantic colours */
+  --color-bg-base: var(--p-bg);
+  --color-bg-surface: #151515;
+  --color-bg-surface-hover: #1f1f1f;
+  --color-bg-surface-alt: var(--p-surface);
+  --color-border-subtle: #1f1f1f;
+  --color-border-base: #2b2b2b;
+  --color-text-base: var(--p-ink);
+  --color-text-muted: #9a9a9a;
+
+  /* one accent: what used to be blue is the lime, bright where it is a line or a word,
+     deep where white text sits on it */
+  --cb-blue-200: #ecfdc9;
+  --cb-blue-300: #dafa9c;
+  --cb-blue-400: #cdf283;
+  --cb-blue-500: oklch(0.6 0.13 128);
+  --cb-blue-600: oklch(0.52 0.12 128);
+  --cb-blue-700: oklch(0.45 0.105 128);
+  --cb-blue-800: oklch(0.36 0.085 128);
+  --cb-blue-900: oklch(0.28 0.065 128);
+  --cb-blue-950: oklch(0.21 0.045 128);
+  /* running and healthy are the accent too; warnings and faults keep their own colours */
+  --cb-emerald-400: #dafa9c;
+  --cb-emerald-500: #cdf283;
+}
+
+.dark body {
+  background-color: var(--p-bg);
+  background-image: none;
+}
+/* the older crimson hairline and glow are gone: the mark is the only crimson on the page */
+.dark body::before {
+  display: none;
+}
+.dark ::selection {
+  background-color: color-mix(in oklab, var(--p-accent) 40%, transparent);
+  color: #fff;
+}
+.dark .pulse-brand-logo {
+  filter: none;
+}
+.pulse-brand-wordmark {
+  font-size: 20px !important;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  text-transform: none;
+}
+
+/* one focus ring: 2px in the accent, no transition */
+.dark [class*='ring-blue-'] {
+  --tw-ring-color: var(--p-accent) !important;
+}
+.dark :focus-visible {
+  outline-color: var(--p-accent);
+}
+
+/* ---------------------------------------------------------------- type */
+
+.cb-display {
+  font-family: var(--font-sans);
+  font-weight: 500;
+  letter-spacing: -0.035em;
+  line-height: 1.02;
+}
+.cb-h1 {
+  font-size: clamp(40px, 4.2vw + 12px, 72px);
+  letter-spacing: -0.04em;
+}
+.cb-h2 {
+  font-size: clamp(24px, 1.2vw + 14px, 32px);
+  letter-spacing: -0.03em;
+  line-height: 1.1;
+}
+.cb-stat {
+  font-size: clamp(28px, 1vw + 22px, 38px);
+  letter-spacing: -0.035em;
+  line-height: 1;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.cb-lead {
+  font-size: clamp(17px, 0.3vw + 15.5px, 20px);
+  line-height: 1.5;
+}
+.cb-label {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.25;
+}
+.cb-mono {
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+}
+
+/* ---------------------------------------------------------------- buttons: step on hover, press on click */
+
+.cb-btn {
+  transition:
+    background-color var(--m-out) var(--ease),
+    border-color var(--m-out) var(--ease),
+    color var(--m-out) var(--ease),
+    transform var(--m-out) var(--ease);
+}
+.cb-btn:active:not(:disabled) {
+  transform: translateY(1px) scale(0.985);
+  transition-duration: var(--m-press);
+}
+@media (hover: hover) and (pointer: fine) {
+  .cb-btn:hover:not(:disabled) {
+    transform: translateY(-1px);
+    transition-duration: var(--m-in);
+  }
+  .cb-btn:active:not(:disabled) {
+    transform: translateY(1px) scale(0.985);
+  }
+}
+/* the drawn arrow of the "arrow" button look: 3px right on hover */
+.cb-arrow {
+  display: inline-block;
+  width: 0.75em;
+  height: 0.75em;
+  margin-left: 0.5em;
+  background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M1.5 6h8.5M6.5 2.5 10 6l-3.5 3.5' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M1.5 6h8.5M6.5 2.5 10 6l-3.5 3.5' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+  transition: transform var(--m-out) var(--ease);
+}
+@media (hover: hover) and (pointer: fine) {
+  :is(a, button):hover > .cb-arrow {
+    transform: translateX(3px);
+    transition-duration: var(--m-in);
+  }
+}
+
+/* links: a faint hairline at rest, an ink line draws left to right */
+.cb-link {
+  background:
+    linear-gradient(currentColor, currentColor) 0 100% / 0 1px no-repeat,
+    linear-gradient(color-mix(in oklab, currentColor 28%, transparent), color-mix(in oklab, currentColor 28%, transparent)) 0 100% / 100% 1px no-repeat;
+  padding-bottom: 2px;
+  transition: background-size var(--m-out) var(--ease);
+}
+.cb-link:is(:hover, :focus-visible) {
+  background-size:
+    100% 1px,
+    100% 1px;
+  transition-duration: var(--m-in);
+}
+
+/* ---------------------------------------------------------------- the bar on top */
+
+.cb-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  margin-inline: calc(var(--pulse-shell-padding-inline) * -1);
+  padding-inline: var(--pulse-shell-padding-inline);
+  background: var(--color-bg-base);
+  border-bottom: 1px solid var(--color-border-base);
+}
+.cb-nav-word {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 100%;
+  padding: 0 4px;
+  font-size: 15px;
+  font-weight: 500;
+  white-space: nowrap;
+  color: var(--color-text-muted);
+  transition: color var(--m-out) var(--ease);
+}
+.cb-nav-word::after {
+  content: '';
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  bottom: -1px;
+  height: 2px;
+  background: currentColor;
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform var(--m-out) var(--ease);
+}
+.cb-nav-word:is(:hover, :focus-visible) {
+  color: var(--color-text-base);
+}
+.cb-nav-word[aria-current='page'] {
+  color: var(--color-text-base);
+}
+.cb-nav-word[aria-current='page']::after {
+  transform: scaleX(1);
+  background: var(--p-accent, currentColor);
+}
+
+/* ---------------------------------------------------------------- the ground: light under the bar (topglow) */
+
+.cb-topglow {
+  position: relative;
+  isolation: isolate;
+}
+.cb-topglow::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  top: 0;
+  left: 50%;
+  width: 100vw;
+  transform: translateX(-50%);
+  height: min(100%, 720px);
+  pointer-events: none;
+  --g-hue: var(--p-accent, #dafa9c);
+  background:
+    linear-gradient(90deg, transparent, color-mix(in oklab, var(--g-hue) 42%, transparent) 50%, transparent) 50% 0 / 62% 1px no-repeat,
+    radial-gradient(62% 470px at 50% 0, color-mix(in oklab, var(--g-hue) 11%, transparent), transparent),
+    radial-gradient(42% 380px at 86% 60px, color-mix(in oklab, var(--g-hue) 6%, transparent), transparent);
+}
+
+/* ---------------------------------------------------------------- hero entrance: once on load, then it stands */
+
+@keyframes cb-rise {
+  from {
+    transform: translateY(105%);
+  }
+  to {
+    transform: none;
+  }
+}
+@keyframes cb-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes cb-settle {
+  from {
+    opacity: 0.6;
+    transform: scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.cb-line {
+  display: inline-block;
+  vertical-align: top;
+  overflow: hidden;
+  /* room for descenders and umlauts inside the mask */
+  padding: 0.12em 0 0.14em;
+  margin: -0.12em 0 -0.14em;
+}
+.cb-enter .cb-line > span {
+  display: block;
+  animation: cb-rise 700ms var(--m-ease-enter) both;
+  animation-delay: calc(var(--i, 0) * 80ms);
+}
+.cb-enter .cb-up {
+  animation: cb-fade-up 520ms var(--m-ease-enter) both;
+  animation-delay: calc(350ms + var(--i, 0) * 60ms);
+}
+/* the order of the entrance (classes, not style attributes: the page's CSP refuses those) */
+.cb-i1 {
+  --i: 1;
+}
+.cb-i2 {
+  --i: 2;
+}
+.cb-i3 {
+  --i: 3;
+}
+.cb-enter .cb-settle {
+  animation: cb-settle 900ms var(--m-ease-enter) both;
+}
+
+/* ---------------------------------------------------------------- tabs: one ink pill slides to the clicked tab */
+
+.cb-tabs {
+  position: relative;
+  display: inline-flex;
+  max-width: 100%;
+  gap: 2px;
+  padding: 4px;
+  border: 1px solid var(--color-border-base);
+  border-radius: 8px;
+  background: var(--color-bg-surface);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.cb-tabs::-webkit-scrollbar {
+  display: none;
+}
+.cb-tab {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 0 14px;
+  border-radius: 5px;
+  font-size: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex: none;
+  color: var(--color-text-muted);
+  transition: color var(--m-out) var(--ease);
+}
+.cb-tab:hover {
+  color: var(--color-text-base);
+}
+.cb-tab[aria-selected='true'] {
+  color: var(--p-bg, #0f0f0f);
+}
+.cb-tab:focus-visible {
+  outline: 2px solid var(--p-accent, currentColor);
+  outline-offset: 2px;
+}
+.cb-tab-ind {
+  position: absolute;
+  z-index: 0;
+  top: 4px;
+  bottom: 4px;
+  left: 0;
+  border-radius: 5px;
+  background: var(--color-text-base);
+  transform-origin: left center;
+  pointer-events: none;
+}
+.cb-tab-ind.is-moving {
+  transition: transform var(--m-slide) var(--ease);
+}
+@media (max-width: 639px) {
+  .cb-tab {
+    min-height: 44px;
+  }
+}
+
+/* ---------------------------------------------------------------- rows and meters */
+
+.cb-meter {
+  height: 2px;
+  background: color-mix(in oklab, var(--color-text-base) 14%, transparent);
+  overflow: hidden;
+}
+.cb-meter > i {
+  display: block;
+  height: 100%;
+  width: 100%;
+  background: var(--p-accent, currentColor);
+  transform-origin: left;
+  transition: transform 600ms var(--ease);
+}
+
+/* the frame the live diagram stands in */
+.cb-frame {
+  position: relative;
+  border: 1px solid var(--color-border-base);
+  border-radius: 8px;
+  background: var(--color-bg-surface);
+  overflow: hidden;
+}
+.cb-frame .dg {
+  position: absolute;
+  inset: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cb-btn,
+  .cb-btn:hover,
+  .cb-btn:active {
+    transform: none !important;
+  }
+  .cb-enter .cb-line > span,
+  .cb-enter .cb-up,
+  .cb-enter .cb-settle {
+    animation: none;
+  }
+  .cb-tab-ind.is-moving,
+  .cb-meter > i,
+  .cb-link,
+  .cb-arrow,
+  .cb-nav-word::after {
+    transition: none;
+  }
+}

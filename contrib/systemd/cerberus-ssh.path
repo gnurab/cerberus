@@ -1,0 +1,9 @@
+[Unit]
+Description=Run the SSH key helper when Cerberus queues a request
+
+[Path]
+DirectoryNotEmpty=/etc/cerberus/ssh-queue
+MakeDirectory=no
+
+[Install]
+WantedBy=multi-user.target

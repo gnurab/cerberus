@@ -1,0 +1,543 @@
+import { t } from '@/i18n';
+export const ALERT_DESTINATIONS_CONFIG_LOAD_ERROR =
+  'Unable to load notification settings. Your existing configuration could not be retrieved.';
+export const ALERT_DESTINATIONS_WEBHOOK_LOAD_ERROR = 'Unable to load webhook settings.';
+export const ALERT_DESTINATIONS_LOAD_ERROR_RISK_NOTICE =
+  'Destination details and controls stay hidden until saved settings can be read. Retry to check access.';
+export const ALERT_DESTINATIONS_RETRY_LABEL = 'Retry';
+export const ALERT_DESTINATIONS_RETRYING_LABEL = 'Retrying…';
+export const ALERT_DESTINATIONS_ENABLED_LABEL = 'Enabled';
+export const ALERT_DESTINATIONS_DISABLED_LABEL = 'Disabled';
+export const ALERT_DESTINATION_MINIMUM_SEVERITY_LABEL = 'Minimum alert severity';
+export const ALERT_DESTINATION_MINIMUM_SEVERITY_HELP =
+  'Choose whether this destination receives informational alerts, warnings and critical incidents, or critical incidents only. Recoveries follow the destination that received the original alert.';
+export const ALERT_DESTINATION_ALL_SEVERITIES_LABEL = 'All alerts';
+export const ALERT_DESTINATION_WARNING_AND_CRITICAL_LABEL = 'Warnings and critical alerts';
+export const ALERT_DESTINATION_CRITICAL_ONLY_LABEL = 'Critical alerts only';
+export const ALERT_DESTINATIONS_EMAIL_PANEL_TITLE = 'Email notifications';
+export const ALERT_DESTINATIONS_EMAIL_PANEL_DESCRIPTION =
+  'Configure SMTP delivery for alert emails.';
+export const ALERT_DESTINATIONS_APPRISE_PANEL_TITLE = 'Apprise notifications';
+export const ALERT_DESTINATIONS_APPRISE_PANEL_DESCRIPTION =
+  'Relay grouped alerts through Apprise by using the CLI or a remote API.';
+export const ALERT_DESTINATIONS_EMAIL_OFF_MESSAGE =
+  'Off. Turn it on to send alerts by email through your SMTP server.';
+export const ALERT_DESTINATIONS_APPRISE_OFF_MESSAGE =
+  'Off. Turn it on to relay alerts through the Apprise CLI or an Apprise API server.';
+export const ALERT_DESTINATIONS_APPRISE_TEST_LABEL = 'Send test';
+export const ALERT_DESTINATIONS_APPRISE_TESTING_LABEL = 'Testing…';
+export const ALERT_DESTINATIONS_APPRISE_MODE_LABEL = 'Delivery mode';
+export const ALERT_DESTINATIONS_APPRISE_MODE_CLI_LABEL = 'Local Apprise CLI';
+export const ALERT_DESTINATIONS_APPRISE_MODE_HTTP_LABEL = 'Remote Apprise API';
+export const ALERT_DESTINATIONS_APPRISE_MODE_HELP =
+  'Choose how Cerberus should execute Apprise notifications.';
+export const ALERT_DESTINATIONS_APPRISE_TARGETS_LABEL = 'Delivery targets';
+export const ALERT_DESTINATIONS_APPRISE_TARGETS_PLACEHOLDER = `tgram://bot-token/-1001234567890:42
+discord://token
+mailto://alerts@example.com`;
+export const ALERT_DESTINATIONS_APPRISE_TARGETS_HELP_CLI =
+  'Enter one Apprise URL per line. Commas are also supported. For Telegram forum topics, append :topic to the chat ID.';
+export const ALERT_DESTINATIONS_APPRISE_TARGETS_HELP_HTTP =
+  'Optional: override the URLs defined on your Apprise API instance. Leave blank to use the server defaults.';
+export const ALERT_DESTINATIONS_APPRISE_CLI_PATH_LABEL = 'CLI path';
+export const ALERT_DESTINATIONS_APPRISE_CLI_PATH_PLACEHOLDER = 'apprise';
+export const ALERT_DESTINATIONS_APPRISE_CLI_PATH_HELP =
+  'Leave blank to use the default `apprise` executable.';
+export const ALERT_DESTINATIONS_APPRISE_SERVER_URL_LABEL = 'Server URL';
+export const ALERT_DESTINATIONS_APPRISE_SERVER_URL_PLACEHOLDER =
+  'https://apprise-api.internal:8000';
+export const ALERT_DESTINATIONS_APPRISE_SERVER_URL_HELP =
+  'Point to an Apprise API endpoint such as https://host:8000.';
+export const ALERT_DESTINATIONS_APPRISE_CONFIG_KEY_LABEL = 'Config key (optional)';
+export const ALERT_DESTINATIONS_APPRISE_CONFIG_KEY_PLACEHOLDER = 'default';
+export const ALERT_DESTINATIONS_APPRISE_CONFIG_KEY_HELP =
+  'Targets the /notify/<key> endpoint when provided.';
+export const ALERT_DESTINATIONS_APPRISE_API_KEY_LABEL = 'API key';
+export const ALERT_DESTINATIONS_APPRISE_API_KEY_PLACEHOLDER = 'Optional API key';
+export const ALERT_DESTINATIONS_APPRISE_API_KEY_SAVED_PLACEHOLDER =
+  'Saved. Leave blank to keep the current key';
+export const ALERT_DESTINATIONS_APPRISE_API_KEY_HELP =
+  'Included with each request when your Apprise API requires authentication.';
+export const ALERT_DESTINATIONS_APPRISE_API_KEY_HEADER_LABEL = 'API key header';
+export const ALERT_DESTINATIONS_APPRISE_API_KEY_HEADER_PLACEHOLDER = 'X-API-KEY';
+export const ALERT_DESTINATIONS_APPRISE_API_KEY_HEADER_HELP =
+  'Defaults to X-API-KEY for Apprise API deployments.';
+export const ALERT_DESTINATIONS_APPRISE_TLS_LABEL = 'TLS verification';
+export const ALERT_DESTINATIONS_APPRISE_TLS_CHECKBOX_LABEL = 'Allow self-signed certificates';
+export const ALERT_DESTINATIONS_APPRISE_TLS_HELP =
+  'Enable only when the Apprise API uses a self-signed certificate.';
+export const ALERT_DESTINATIONS_APPRISE_TIMEOUT_LABEL = 'Timeout (seconds)';
+export const ALERT_DESTINATIONS_APPRISE_TIMEOUT_HELP =
+  'Maximum time to wait for Apprise to respond.';
+export const ALERT_DESTINATIONS_APPRISE_ENABLE_FOR_TEST_ERROR =
+  'Enable Apprise notifications before sending a test.';
+export const ALERT_DESTINATIONS_APPRISE_MISSING_TARGETS_ERROR =
+  'Add at least one Apprise target to test CLI delivery.';
+export const ALERT_DESTINATIONS_APPRISE_MISSING_SERVER_URL_ERROR =
+  'Enter an Apprise API server URL to test API delivery.';
+export const ALERT_DESTINATIONS_EMAIL_TEST_SUCCESS = 'Test email sent. Check your inbox.';
+export const ALERT_DESTINATIONS_EMAIL_TEST_FAILURE = 'Unable to send the test email.';
+export const ALERT_DESTINATIONS_PUSH_PANEL_TITLE = 'Mobile push notifications';
+export const ALERT_DESTINATIONS_PUSH_PANEL_DESCRIPTION =
+  'Deliver alerts to your phone through the Pulse Mobile app.';
+export const ALERT_DESTINATIONS_PUSH_READY_MESSAGE =
+  'Alerts are pushed to Pulse Mobile devices paired with this instance until Pulse Mobile is retired on 31 March 2027. Manage pairing in Pulse Mobile settings.';
+export const ALERT_DESTINATIONS_PUSH_MINIMUM_SEVERITY_HELP =
+  'Choose whether phones receive warning and critical pushes or critical pushes only. Push copy stays private. Open Pulse Mobile for current alert state.';
+export const ALERT_DESTINATIONS_PUSH_SETUP_LINK_LABEL = 'Open Pulse Mobile settings';
+export const ALERT_DESTINATIONS_APPRISE_TEST_SUCCESS = 'Test Apprise notification sent.';
+export const ALERT_DESTINATIONS_APPRISE_TEST_FAILURE = 'Unable to send the test notification.';
+export const ALERT_DESTINATIONS_DELIVERY_DEGRADED_TITLE = 'Notification delivery needs attention';
+export const ALERT_DESTINATIONS_DELIVERY_UNAVAILABLE_TITLE =
+  'Notification delivery status is unavailable';
+export const ALERT_DESTINATIONS_DELIVERY_REFRESH_LABEL = 'Refresh delivery status';
+export const ALERT_DESTINATIONS_DELIVERY_RETRY_LABEL = 'Retry retained deliveries';
+export const ALERT_DESTINATIONS_DELIVERY_DISMISS_LABEL = 'Dismiss retained failures';
+export const ALERT_DESTINATIONS_DELIVERY_REVIEW_LABEL = 'Review delivery activity';
+
+export function getAlertDestinationsConfigLoadError() {
+  return ALERT_DESTINATIONS_CONFIG_LOAD_ERROR;
+}
+
+export function getAlertDestinationsWebhookLoadError() {
+  return ALERT_DESTINATIONS_WEBHOOK_LOAD_ERROR;
+}
+
+export function getAlertDestinationsLoadErrorBanner(message: string) {
+  return `${message} ${ALERT_DESTINATIONS_LOAD_ERROR_RISK_NOTICE}`;
+}
+
+export function getAlertDestinationsRetryLabel(isRetrying: boolean) {
+  return isRetrying ? ALERT_DESTINATIONS_RETRYING_LABEL : ALERT_DESTINATIONS_RETRY_LABEL;
+}
+
+export function getAlertDestinationsStatusLabel(enabled: boolean) {
+  return enabled ? ALERT_DESTINATIONS_ENABLED_LABEL : ALERT_DESTINATIONS_DISABLED_LABEL;
+}
+
+export function getAlertDestinationSeverityLabel(minimumSeverity: 'all' | 'warning' | 'critical') {
+  if (minimumSeverity === 'critical') return ALERT_DESTINATION_CRITICAL_ONLY_LABEL;
+  if (minimumSeverity === 'warning') return ALERT_DESTINATION_WARNING_AND_CRITICAL_LABEL;
+  return ALERT_DESTINATION_ALL_SEVERITIES_LABEL;
+}
+
+export function getAlertDestinationsAppriseTestLabel(isTesting: boolean) {
+  return isTesting
+    ? ALERT_DESTINATIONS_APPRISE_TESTING_LABEL
+    : ALERT_DESTINATIONS_APPRISE_TEST_LABEL;
+}
+
+export function getAlertDestinationsAppriseTargetsHelp(mode: 'cli' | 'http') {
+  return mode === 'http'
+    ? ALERT_DESTINATIONS_APPRISE_TARGETS_HELP_HTTP
+    : ALERT_DESTINATIONS_APPRISE_TARGETS_HELP_CLI;
+}
+
+export function getAlertDestinationsAppriseTestError(type: 'disabled' | 'missingTargets') {
+  return type === 'disabled'
+    ? ALERT_DESTINATIONS_APPRISE_ENABLE_FOR_TEST_ERROR
+    : ALERT_DESTINATIONS_APPRISE_MISSING_TARGETS_ERROR;
+}
+
+export function getAlertDestinationsAppriseValidationError(
+  type: 'disabled' | 'missingTargets' | 'missingServerUrl',
+) {
+  if (type === 'missingServerUrl') {
+    return ALERT_DESTINATIONS_APPRISE_MISSING_SERVER_URL_ERROR;
+  }
+  return getAlertDestinationsAppriseTestError(type);
+}
+
+export function getAlertDestinationsEmailTestSuccess() {
+  return ALERT_DESTINATIONS_EMAIL_TEST_SUCCESS;
+}
+
+export function getAlertDestinationsEmailTestFailure() {
+  return ALERT_DESTINATIONS_EMAIL_TEST_FAILURE;
+}
+
+export function getAlertDestinationsAppriseTestSuccess() {
+  return ALERT_DESTINATIONS_APPRISE_TEST_SUCCESS;
+}
+
+export function getAlertDestinationsAppriseTestFailure() {
+  return ALERT_DESTINATIONS_APPRISE_TEST_FAILURE;
+}
+
+export function getAlertDestinationsDeliveryHealthTitle(status: 'degraded' | 'unavailable') {
+  return status === 'degraded'
+    ? ALERT_DESTINATIONS_DELIVERY_DEGRADED_TITLE
+    : ALERT_DESTINATIONS_DELIVERY_UNAVAILABLE_TITLE;
+}
+
+type AlertDestinationsDeliveryHealthInput = {
+  status: 'degraded' | 'unavailable';
+  failed: number;
+  deadLetter: number;
+  completedRetentionDays: number;
+  deadLetterRetentionDays: number;
+  failureClasses7d?: Record<string, number>;
+  failureClassesAvailable?: boolean;
+  storageUnsettled?: boolean;
+  configurationUnavailable?: boolean;
+  storageBootstrapUnavailable?: boolean;
+  occurrenceUnavailable?: boolean;
+};
+
+type AlertDestinationsRetainedOutcomesInput = Pick<
+  AlertDestinationsDeliveryHealthInput,
+  'failed' | 'deadLetter' | 'completedRetentionDays' | 'deadLetterRetentionDays'
+>;
+
+function getRetainedDeliveryOutcomes(input: AlertDestinationsRetainedOutcomesInput) {
+  const outcomes: string[] = [];
+  if (input.failed > 0) {
+    outcomes.push(
+      `${input.failed} failed ${input.failed === 1 ? 'delivery' : 'deliveries'} retained for ${input.completedRetentionDays} days`,
+    );
+  }
+  if (input.deadLetter > 0) {
+    outcomes.push(
+      `${input.deadLetter} dead-lettered ${input.deadLetter === 1 ? 'delivery' : 'deliveries'} retained for ${input.deadLetterRetentionDays} days`,
+    );
+  }
+  return outcomes.join(' and ') || 'A retained terminal delivery failure';
+}
+
+const DELIVERY_FAILURE_CLASS_ORDER = [
+  'authentication',
+  'rate_limited',
+  'connectivity',
+  'tls',
+  'configuration',
+  'rejected',
+  'server_error',
+  'unknown',
+] as const;
+
+const DELIVERY_FAILURE_CLASS_GUIDANCE: Record<string, string> = {
+  authentication: 'Check destination credentials, tokens, and account permissions.',
+  rate_limited: 'Check provider rate limits and reduce delivery volume before retrying.',
+  connectivity: 'Check DNS, firewall, proxy, and destination reachability.',
+  tls: 'Check certificate trust, hostname matching, and TLS settings.',
+  configuration: 'Review the enabled destination configuration and required fields.',
+  rejected: 'Check the destination endpoint and payload requirements.',
+  server_error:
+    'Check the destination service status and server logs. Retry retained deliveries once the service is available.',
+  unknown: 'Review the local notification audit details for the terminal error.',
+};
+
+export const ALERT_DESTINATIONS_DELIVERY_RECOVERY_NOTE =
+  'Review delivery activity in Notifications for timestamps, destinations, alerts, and safely redacted errors. After correcting the destination, retry them. Dismiss retained failures to clear this warning without deleting delivery history. Otherwise Cerberus removes expired records hourly after their retention limit. Recoverable retry attempts do not trigger this warning.';
+
+export interface AlertDeliveryFailureBreakdownItem {
+  failureClass: string;
+  label: string;
+  count: number;
+  guidance: string;
+}
+
+export interface AlertDeliveryQueueMetric {
+  key: 'failed' | 'deadLetter' | 'pending' | 'sending' | 'sent';
+  label: string;
+  count: number;
+  tone: 'danger' | 'warning' | 'info' | 'success';
+}
+
+export function getAlertDestinationsDeliveryFailureBreakdown(
+  failureClasses7d?: Record<string, number>,
+  failureClassesAvailable?: boolean,
+): AlertDeliveryFailureBreakdownItem[] {
+  if (!failureClassesAvailable || !failureClasses7d) return [];
+  const rank = (key: string) => {
+    const idx = DELIVERY_FAILURE_CLASS_ORDER.indexOf(
+      key as (typeof DELIVERY_FAILURE_CLASS_ORDER)[number],
+    );
+    return idx === -1 ? DELIVERY_FAILURE_CLASS_ORDER.length : idx;
+  };
+  return Object.entries(failureClasses7d)
+    .filter(([, count]) => Number.isFinite(count) && count > 0)
+    .sort(([leftKey, leftCount], [rightKey, rightCount]) =>
+      rightCount !== leftCount ? rightCount - leftCount : rank(leftKey) - rank(rightKey),
+    )
+    .map(([failureClass, count]) => ({
+      failureClass,
+      label: getAlertDeliveryLogFailureClassLabel(failureClass),
+      count,
+      guidance:
+        DELIVERY_FAILURE_CLASS_GUIDANCE[failureClass] ?? DELIVERY_FAILURE_CLASS_GUIDANCE.unknown,
+    }));
+}
+
+export function getAlertDestinationsDeliveryQueueMetrics(
+  health: {
+    failed: number;
+    deadLetter: number;
+    pending: number;
+    sending: number;
+    sent: number;
+  },
+  options?: { terminalOnly?: boolean },
+): AlertDeliveryQueueMetric[] {
+  const metrics: AlertDeliveryQueueMetric[] = [];
+  if (health.failed > 0) {
+    metrics.push({ key: 'failed', label: 'Failed', count: health.failed, tone: 'danger' });
+  }
+  if (health.deadLetter > 0) {
+    metrics.push({
+      key: 'deadLetter',
+      label: 'Retries stopped',
+      count: health.deadLetter,
+      tone: 'danger',
+    });
+  }
+  if (!options?.terminalOnly) {
+    if (health.pending > 0) {
+      metrics.push({ key: 'pending', label: 'Queued', count: health.pending, tone: 'warning' });
+    }
+    if (health.sending > 0) {
+      metrics.push({ key: 'sending', label: 'Sending', count: health.sending, tone: 'info' });
+    }
+    if (health.sent > 0) {
+      metrics.push({ key: 'sent', label: 'Delivered', count: health.sent, tone: 'success' });
+    }
+  }
+  return metrics;
+}
+
+export function getAlertDestinationsDeliveryLeadSummary(
+  input: AlertDestinationsRetainedOutcomesInput,
+) {
+  return `${getRetainedDeliveryOutcomes(input)}. These notifications were not delivered.`;
+}
+
+function getDominantDeliveryFailure(input: AlertDestinationsDeliveryHealthInput) {
+  const [dominant] = getAlertDestinationsDeliveryFailureBreakdown(
+    input.failureClasses7d,
+    input.failureClassesAvailable,
+  );
+  return dominant;
+}
+
+function getUnavailableDeliveryDescription(
+  input: AlertDestinationsDeliveryHealthInput,
+  summary: boolean,
+) {
+  const causes: string[] = [];
+  if (input.storageBootstrapUnavailable) {
+    causes.push(
+      'Cerberus cannot prepare saved notification delivery records. Check server storage and logs, then restart Cerberus.',
+    );
+  } else if (input.configurationUnavailable) {
+    causes.push(
+      'Cerberus could not load saved notification settings. Restore a configuration backup and restart Cerberus.',
+    );
+  }
+  if (input.storageBootstrapUnavailable || input.configurationUnavailable) {
+    causes.push('Existing queued notifications are paused. New notifications are not queued.');
+  }
+  if (input.occurrenceUnavailable) {
+    causes.push(
+      'Cerberus is waiting for a trustworthy current alert state before replaying retained notifications. Check alert state and server logs, then refresh delivery status.',
+    );
+  }
+  if (input.storageUnsettled) {
+    causes.push(
+      'Cerberus is waiting to save notification delivery records. Check server storage and logs, then refresh delivery status.',
+    );
+  }
+  if (causes.length === 0) {
+    causes.push(
+      summary
+        ? 'Cerberus could not verify the notification queue. Review notification delivery before relying on it.'
+        : 'Cerberus could not verify the notification queue. Review the destination settings below and send a test before relying on delivery.',
+    );
+  }
+  if (input.failed + input.deadLetter > 0) {
+    causes.push(
+      `${getRetainedDeliveryOutcomes(input)}. These failed deliveries remain available for retry or dismissal.`,
+    );
+  }
+  return causes.join(' ');
+}
+
+export function getAlertDestinationsDeliveryHealthSummary(
+  input: AlertDestinationsDeliveryHealthInput,
+) {
+  if (input.status === 'unavailable') {
+    return getUnavailableDeliveryDescription(input, true);
+  }
+
+  const dominant = getDominantDeliveryFailure(input);
+  const diagnosis = dominant
+    ? ` Most recent failures: ${dominant.failureClass.replace('_', ' ')} (${dominant.count}).`
+    : '';
+  return `${getAlertDestinationsDeliveryLeadSummary(input)}${diagnosis} Review delivery activity for timestamps, destinations, alerts, and errors.`;
+}
+
+export function getAlertDestinationsDeliveryHealthDescription(
+  input: AlertDestinationsDeliveryHealthInput,
+) {
+  if (input.status === 'unavailable') {
+    return getUnavailableDeliveryDescription(input, false);
+  }
+
+  const dominant = getDominantDeliveryFailure(input);
+  const diagnostic = dominant
+    ? `Most recent terminal failures were classified as ${dominant.failureClass.replace('_', ' ')} (${dominant.count}). ${dominant.guidance}`
+    : 'Check each enabled destination and send a test.';
+  return `${getAlertDestinationsDeliveryLeadSummary(input)} ${diagnostic} ${ALERT_DESTINATIONS_DELIVERY_RECOVERY_NOTE}`;
+}
+
+export function getAlertDestinationsDeliveryRefreshLabel() {
+  return ALERT_DESTINATIONS_DELIVERY_REFRESH_LABEL;
+}
+
+export function getAlertDestinationsDeliveryRetryLabel() {
+  return ALERT_DESTINATIONS_DELIVERY_RETRY_LABEL;
+}
+
+export function getAlertDestinationsDeliveryDismissLabel() {
+  return ALERT_DESTINATIONS_DELIVERY_DISMISS_LABEL;
+}
+
+export function getAlertDestinationsDeliveryReviewLabel() {
+  return ALERT_DESTINATIONS_DELIVERY_REVIEW_LABEL;
+}
+
+export function getAlertDestinationsDeliveryRetryConfirmation(count: number) {
+  return `Retry ${count} retained ${count === 1 ? 'delivery' : 'deliveries'} now? A destination that accepted an earlier attempt may receive a duplicate.`;
+}
+
+export function getAlertDestinationsDeliveryDismissConfirmation(count: number) {
+  return `Dismiss ${count} retained ${count === 1 ? 'failure' : 'failures'}? Cerberus will clear the warning and will not retry them. Delivery history remains available.`;
+}
+
+// Shown instead of the plain test-success toast when the backend reports the
+// test went out while real alert delivery is paused. Without this, a
+// successful test is exactly how installs come to believe delivery works
+// while every live alert is being suppressed.
+export const ALERT_DESTINATIONS_TEST_PAUSED_WARNING =
+  'Test sent, but notification delivery is paused: real alerts are not being sent. Turn on delivery at the top of this page.';
+
+export function getAlertDestinationsTestPausedWarning() {
+  return ALERT_DESTINATIONS_TEST_PAUSED_WARNING;
+}
+
+export const ALERT_DESTINATIONS_DELIVERY_LOG_TITLE = 'Recent delivery activity';
+export const ALERT_DESTINATIONS_DELIVERY_LOG_EMPTY =
+  'No alert deliveries were attempted in this window.';
+export const ALERT_DESTINATIONS_DELIVERY_LOG_UNAVAILABLE =
+  'Cerberus could not read the delivery log. Refresh to check delivery attempts.';
+
+export function getAlertDestinationsHeldEventsUnavailable() {
+  return 'Cerberus could not read held or deferred notifications. Refresh to try again.';
+}
+
+export function getAlertDestinationsDeliveryLogLoading() {
+  return 'Loading delivery attempts...';
+}
+
+export function getAlertDestinationsHeldEventsLoading() {
+  return 'Loading held and deferred notifications...';
+}
+
+export function getAlertDestinationsDeliveryLogTitle() {
+  return ALERT_DESTINATIONS_DELIVERY_LOG_TITLE;
+}
+
+// The test-send caveat matters: test messages skip the queue entirely, so a
+// user who sends a test and then checks this log would otherwise read its
+// absence as a delivery failure.
+export function getAlertDestinationsDeliveryLogDescription(
+  completedRetentionDays: number,
+  deadLetterRetentionDays: number,
+) {
+  return `Delivery attempts and held notifications for real alerts. Completed attempts are retained for ${completedRetentionDays} days. Deliveries Cerberus has stopped retrying remain available for ${deadLetterRetentionDays} days. Test sends skip the queue and are not listed here.`;
+}
+
+export function getAlertDestinationsDeliveryLogEmpty() {
+  return ALERT_DESTINATIONS_DELIVERY_LOG_EMPTY;
+}
+
+export function getAlertDestinationsDeliveryLogUnavailable() {
+  return ALERT_DESTINATIONS_DELIVERY_LOG_UNAVAILABLE;
+}
+
+export type AlertDeliveryLogOutcome = 'sent' | 'retry' | 'failed' | 'dead_letter' | 'cancelled';
+
+// One plain-language label per outcome. "Dead letter" is queue jargon; what a
+// user needs to know is that Cerberus stopped retrying.
+export function getAlertDeliveryLogOutcomeLabel(outcome: AlertDeliveryLogOutcome) {
+  switch (outcome) {
+    case 'sent':
+      return 'Delivered';
+    case 'retry':
+      return 'Retrying';
+    case 'dead_letter':
+      return 'Failed, retries stopped';
+    case 'cancelled':
+      return 'Cancelled';
+    default:
+      return 'Failed';
+  }
+}
+
+export function getAlertDeliveryLogFailureClassLabel(failureClass: string) {
+  const labels: Record<string, string> = {
+    authentication: 'Authentication failure',
+    rate_limited: 'Rate limited',
+    connectivity: 'Connectivity failure',
+    tls: 'TLS failure',
+    configuration: 'Configuration problem',
+    rejected: 'Rejected by destination',
+    server_error: 'Destination server error',
+    unknown: 'Unclassified failure',
+  };
+  return labels[failureClass] ?? labels.unknown;
+}
+
+export type AlertDestinationsDeliveryPausedReason = 'detection_off' | 'not_activated' | 'snoozed';
+
+export function getAlertDestinationsDeliveryPausedTitle() {
+  return t('alerts.delivery.paused.title');
+}
+
+export function getAlertDestinationsDeliveryPausedActionLabel() {
+  return t('alerts.delivery.paused.action');
+}
+
+export function getAlertDestinationsDeliverySetupLinkLabel() {
+  return t('alerts.delivery.paused.setupLink');
+}
+
+// Describes why nothing will reach anyone. On the destinations tab the
+// test-send caveat is deliberate: test messages bypass the delivery pause, so
+// a successful test is not evidence that live alerts are getting through. The
+// overview has no destinations below it; there the consequence is that nobody
+// is told about the alerts listed on the page. With alerts switched off Cerberus
+// is not detecting anything new, so neither surface may claim it still is.
+export function getAlertDestinationsDeliveryPausedDescription(
+  reason: AlertDestinationsDeliveryPausedReason,
+  surface: 'destinations' | 'overview' = 'destinations',
+) {
+  const detectionOff = reason === 'detection_off';
+  const consequence =
+    surface === 'overview'
+      ? t(
+          detectionOff
+            ? 'alerts.delivery.paused.consequence.overviewDetectionOff'
+            : 'alerts.delivery.paused.consequence.overview',
+        )
+      : t(
+          detectionOff
+            ? 'alerts.delivery.paused.consequence.destinationsDetectionOff'
+            : 'alerts.delivery.paused.consequence.destinations',
+        );
+  const cause = detectionOff
+    ? t('alerts.delivery.paused.reason.detectionOff')
+    : reason === 'snoozed'
+      ? t('alerts.delivery.paused.reason.snoozed')
+      : t('alerts.delivery.paused.reason.notActivated');
+  return `${cause} ${consequence}`;
+}

@@ -1,0 +1,557 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { JSX } from 'solid-js';
+import { cleanup, fireEvent, render, screen, waitFor } from '@solidjs/testing-library';
+import { ContainerUpdateBadge, UpdateButton } from '@/components/shared/ContainerUpdateBadge';
+import { getUpdatePlanErrorMessage } from '@/components/shared/containerUpdateBadgeModel';
+import { createTooltipSystem, hideTooltip } from '@/components/shared/Tooltip';
+import { ResourceActionsAPI } from '@/api/resourceActions';
+import {
+  getContainerUpdateState,
+  markContainerUpdateError,
+  markContainerUpdateInconclusive,
+  markContainerUpdateSuccess,
+} from '@/stores/containerUpdates';
+
+vi.mock('@/api/monitoring', () => ({
+  MonitoringAPI: {},
+}));
+
+vi.mock('@/stores/containerUpdates', () => ({
+  clearContainerUpdateState: vi.fn(),
+  getContainerUpdateState: vi.fn(() => undefined),
+  markContainerQueued: vi.fn(),
+  markContainerUpdateError: vi.fn(),
+  markContainerUpdateInconclusive: vi.fn(),
+  markContainerUpdateSuccess: vi.fn(),
+  updateStates: vi.fn(() => ({})),
+}));
+
+vi.mock('@/api/resourceActions', () => ({
+  ResourceActionsAPI: { getAction: vi.fn(), planAction: vi.fn() },
+}));
+
+vi.mock('@/features/actions/ActionReviewDialog', () => ({
+  ActionReviewDialog: (props: { detail: { audit: { id: string } } | null }) => (
+    <div data-testid="action-review-fixture">{props.detail?.audit.id}</div>
+  ),
+}));
+
+vi.mock('@/stores/systemSettings', () => ({
+  areSystemSettingsLoaded: () => true,
+  shouldHideDockerUpdateActions: () => false,
+}));
+
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+  vi.unstubAllGlobals();
+  hideTooltip();
+  vi.mocked(getContainerUpdateState).mockReturnValue(undefined);
+});
+
+describe('ContainerUpdateBadge', () => {
+  it('renders the error badge fallback when update detection fails', () => {
+    render(() => (
+      <ContainerUpdateBadge
+        updateStatus={{
+          updateAvailable: false,
+          lastChecked: 0,
+          error: 'request timed out',
+        }}
+      />
+    ));
+
+    expect(screen.getByText('Check failed')).toBeInTheDocument();
+  });
+
+  it('binds a service update review to its exact Compose source and proposed image', async () => {
+    const change = {
+      project: 'photos',
+      service: 'api',
+      mode: 'git' as const,
+      sourceHash: 'reviewed',
+      beforeImage: 'web:1',
+      afterImage: 'web:1@sha256:next',
+    };
+    vi.mocked(ResourceActionsAPI.planAction).mockRejectedValueOnce(new Error('review refused'));
+    render(() => (
+      <UpdateButton
+        resourceId="resource-1"
+        agentId="runtime-east"
+        containerId="web"
+        containerName="web"
+        composeUpdate={change}
+        updateStatus={{ updateAvailable: true, lastChecked: 0 }}
+      />
+    ));
+    fireEvent.click(await screen.findByRole('button', { name: /update/i }));
+    await waitFor(() =>
+      expect(ResourceActionsAPI.planAction).toHaveBeenCalledWith(
+        expect.objectContaining({
+          resourceId: 'resource-1',
+          capabilityName: 'update',
+          params: {
+            composeRuntime: 'runtime-east',
+            composeProject: 'photos',
+            composeService: 'api',
+            sourceHash: 'reviewed',
+            afterImage: change.afterImage,
+          },
+        }),
+      ),
+    );
+  });
+
+  it('renders the pinned badge instead of a failure for digest-pinned images', () => {
+    render(() => (
+      <ContainerUpdateBadge
+        updateStatus={{
+          updateAvailable: false,
+          lastChecked: 0,
+          error: 'digest-pinned image',
+        }}
+      />
+    ));
+
+    expect(screen.getByText('Pinned')).toBeInTheDocument();
+    expect(screen.queryByText('Check failed')).not.toBeInTheDocument();
+  });
+
+  it('renders the pinned badge through the update button for digest-pinned images', () => {
+    render(() => (
+      <UpdateButton
+        agentId="agent-1"
+        containerId="container-1"
+        containerName="backup"
+        updateStatus={{
+          updateAvailable: false,
+          currentDigest: 'sha256:current',
+          lastChecked: 0,
+          error: 'digest-pinned image',
+        }}
+      />
+    ));
+
+    expect(screen.getByText('Pinned')).toBeInTheDocument();
+    expect(screen.queryByText('Check failed')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button')).not.toBeInTheDocument();
+  });
+
+  it('renders the update action button when an update is available', () => {
+    render(() => (
+      <UpdateButton
+        agentId="agent-1"
+        containerId="container-1"
+        containerName="web"
+        updateStatus={{
+          updateAvailable: true,
+          currentDigest: 'sha256:current',
+          latestDigest: 'sha256:latest',
+          lastChecked: 0,
+        }}
+      />
+    ));
+
+    expect(screen.getByRole('button', { name: /update/i })).toBeInTheDocument();
+  });
+
+  it('grows to a 44px phone target only where the caller asks for it', () => {
+    const status = {
+      updateAvailable: true,
+      currentDigest: 'sha256:current',
+      latestDigest: 'sha256:latest',
+      lastChecked: 0,
+    };
+    const table = render(() => (
+      <UpdateButton agentId="agent-1" containerId="c-1" containerName="web" updateStatus={status} />
+    ));
+    expect(screen.getByRole('button', { name: /update/i })).not.toHaveClass('max-sm:min-h-11');
+    table.unmount();
+
+    render(() => (
+      <UpdateButton
+        agentId="agent-1"
+        containerId="c-2"
+        containerName="web"
+        updateStatus={status}
+        touchTarget
+      />
+    ));
+    expect(screen.getByRole('button', { name: /update/i })).toHaveClass('max-sm:min-h-11');
+  });
+
+  it('shows update availability and host guidance without an action when the server refuses updates', () => {
+    render(() => (
+      <UpdateButton
+        agentId="agent-1"
+        containerId="container-1"
+        containerName="web"
+        resourceId="resource-1"
+        actionReadiness={[
+          {
+            name: 'update',
+            available: false,
+            reasonCode: 'command_agent_disconnected',
+            reason: 'The Pulse agent on this host is still on an older version.',
+          },
+        ]}
+        updateStatus={{
+          updateAvailable: true,
+          currentDigest: 'sha256:current',
+          latestDigest: 'sha256:latest',
+          lastChecked: 0,
+        }}
+      />
+    ));
+
+    expect(screen.queryByRole('button')).not.toBeInTheDocument();
+    expect(screen.getByText('Update')).toBeInTheDocument();
+    const status = screen.getByLabelText(
+      'Update available. The Pulse agent on this host is still on an older version.',
+    );
+    fireEvent.click(status);
+    expect(ResourceActionsAPI.planAction).not.toHaveBeenCalled();
+  });
+
+  describe('on a touch screen', () => {
+    const renderOnTouchScreen = (button: () => JSX.Element) => {
+      vi.stubGlobal(
+        'matchMedia',
+        vi.fn().mockReturnValue({ matches: false, media: '(hover: hover) and (pointer: fine)' }),
+      );
+      const TooltipRoot = createTooltipSystem();
+      render(() => (
+        <>
+          <TooltipRoot />
+          {button()}
+        </>
+      ));
+    };
+    const tooltipText = () => document.body.querySelector('[data-tooltip="true"]')?.textContent;
+
+    it('explains a locked update on a tap', () => {
+      renderOnTouchScreen(() => (
+        <UpdateButton
+          agentId="agent-1"
+          containerId="container-1"
+          containerName="web"
+          resourceId="resource-1"
+          actionReadiness={[
+            {
+              name: 'update',
+              available: false,
+              reasonCode: 'command_agent_disconnected',
+              reason: 'Docker / Podman command agent is not connected.',
+            },
+          ]}
+          updateStatus={{
+            updateAvailable: true,
+            currentDigest: 'sha256:current',
+            latestDigest: 'sha256:latest',
+            lastChecked: 0,
+          }}
+        />
+      ));
+
+      fireEvent.click(
+        screen.getByLabelText('Update available. Docker / Podman command agent is not connected.'),
+      );
+
+      expect(tooltipText()).toContain('Docker / Podman command agent is not connected.');
+    });
+
+    it('says why an update failed on a tap', () => {
+      vi.mocked(getContainerUpdateState).mockReturnValue({
+        state: 'error',
+        startedAt: Date.now() - 1_000,
+        message: 'Image pull timed out.',
+      });
+      renderOnTouchScreen(() => (
+        <UpdateButton agentId="agent-1" containerId="container-1" containerName="web" />
+      ));
+
+      fireEvent.click(screen.getByRole('button', { name: /Update failed/ }));
+
+      expect(tooltipText()).toContain('Image pull timed out.');
+    });
+  });
+
+  it('offers no update the server does not advertise', () => {
+    render(() => (
+      <UpdateButton
+        agentId="agent-1"
+        containerId="container-1"
+        containerName="branch-vpn"
+        resourceId="resource-1"
+        updateNotOfferedReason="Docker inventory for this host is offline."
+        updateStatus={{
+          updateAvailable: true,
+          currentDigest: 'sha256:current',
+          latestDigest: 'sha256:latest',
+          lastChecked: 0,
+        }}
+      />
+    ));
+
+    expect(screen.queryByRole('button')).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/Docker inventory for this host is offline/)).toBeInTheDocument();
+  });
+
+  it('opens the inline enable-commands dialog when an admin clicks the locked update button', async () => {
+    render(() => (
+      <UpdateButton
+        agentId="agent-1"
+        containerId="container-1"
+        containerName="sonarr"
+        resourceId="resource-1"
+        actionReadiness={[
+          {
+            name: 'update',
+            available: false,
+            reasonCode: 'command_agent_disconnected',
+            reason: 'Docker / Podman command agent is not connected.',
+          },
+        ]}
+        hostName="Tower"
+        hostCommandsEnabled={false}
+        updateStatus={{
+          updateAvailable: true,
+          currentDigest: 'sha256:current',
+          latestDigest: 'sha256:latest',
+          lastChecked: 0,
+        }}
+      />
+    ));
+
+    const trigger = screen.getByRole('button', {
+      name: 'Update available. Click to enable remote commands on Tower.',
+    });
+    expect(trigger).toHaveAttribute('aria-haspopup', 'dialog');
+    fireEvent.click(trigger);
+
+    expect(
+      await screen.findByRole(
+        'heading',
+        { name: 'Enable remote commands on Tower' },
+        { timeout: 5000 },
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it('keeps the button enabled when the update readiness entry is available', () => {
+    render(() => (
+      <UpdateButton
+        agentId="agent-1"
+        containerId="container-1"
+        containerName="web"
+        resourceId="resource-1"
+        actionReadiness={[{ name: 'restart', available: false, reason: 'restart refused' }]}
+        updateStatus={{
+          updateAvailable: true,
+          currentDigest: 'sha256:current',
+          latestDigest: 'sha256:latest',
+          lastChecked: 0,
+        }}
+      />
+    ));
+
+    expect(screen.getByRole('button', { name: /update/i })).not.toBeDisabled();
+  });
+
+  it('renders a visible current state when the checked image is up to date', () => {
+    render(() => (
+      <UpdateButton
+        agentId="agent-1"
+        containerId="container-1"
+        containerName="web"
+        compact={true}
+        updateStatus={{
+          updateAvailable: false,
+          currentDigest: 'sha256:current',
+          lastChecked: 0,
+        }}
+      />
+    ));
+
+    expect(screen.getByText('Current')).toBeInTheDocument();
+    expect(screen.queryByRole('button')).not.toBeInTheDocument();
+  });
+
+  it('renders a visible failed check state without exposing an update button', () => {
+    render(() => (
+      <UpdateButton
+        agentId="agent-1"
+        containerId="container-1"
+        containerName="web"
+        compact={true}
+        updateStatus={{
+          updateAvailable: false,
+          lastChecked: 0,
+          error: 'request timed out',
+        }}
+      />
+    ));
+
+    expect(screen.getByText('Check failed')).toBeInTheDocument();
+    expect(screen.queryByRole('button')).not.toBeInTheDocument();
+  });
+
+  it('keeps an audited update pending when the registry check no longer shows an update', async () => {
+    vi.mocked(getContainerUpdateState).mockReturnValue({
+      state: 'queued',
+      startedAt: Date.now() - 60_000,
+      actionId: 'action-pending-1',
+    });
+    vi.mocked(ResourceActionsAPI.getAction).mockResolvedValue({
+      audit: { id: 'action-pending-1', state: 'executing' },
+    } as never);
+    render(() => (
+      <UpdateButton
+        agentId="agent-1"
+        containerId="container-1"
+        containerName="web"
+        resourceId="resource-1"
+        updateStatus={{ updateAvailable: false, currentDigest: 'sha256:current', lastChecked: 1 }}
+      />
+    ));
+
+    const review = screen.getByRole('button', { name: /outcome not yet known/i });
+    expect(review).toBeEnabled();
+    expect(screen.getByText('Review action')).toBeVisible();
+    expect(screen.queryByText('Current')).not.toBeInTheDocument();
+    expect(markContainerUpdateSuccess).not.toHaveBeenCalled();
+
+    fireEvent.click(review);
+    await waitFor(() =>
+      expect(ResourceActionsAPI.getAction).toHaveBeenCalledWith('action-pending-1'),
+    );
+    expect(await screen.findByTestId('action-review-fixture')).toHaveTextContent(
+      'action-pending-1',
+    );
+    expect(ResourceActionsAPI.planAction).not.toHaveBeenCalled();
+    expect(markContainerUpdateSuccess).not.toHaveBeenCalled();
+  });
+
+  it('keeps an inconclusive audit reviewable instead of offering another update', async () => {
+    vi.mocked(getContainerUpdateState).mockReturnValue({
+      state: 'inconclusive',
+      startedAt: Date.now() - 3600_000,
+      actionId: 'action-unknown-1',
+    });
+    vi.mocked(ResourceActionsAPI.getAction).mockRejectedValueOnce(new Error('offline'));
+    render(() => (
+      <UpdateButton
+        agentId="agent-1"
+        containerId="container-1"
+        containerName="web"
+        resourceId="resource-1"
+        updateStatus={{ updateAvailable: true, lastChecked: 1 }}
+      />
+    ));
+
+    const review = screen.getByRole('button', { name: /outcome unknown/i });
+    fireEvent.click(review);
+    await waitFor(() =>
+      expect(ResourceActionsAPI.getAction).toHaveBeenCalledWith('action-unknown-1'),
+    );
+    expect(ResourceActionsAPI.planAction).not.toHaveBeenCalled();
+    expect(screen.getByText('Review action')).toBeVisible();
+    expect(screen.getByRole('button', { name: /Could not re-read the action/i })).toBeVisible();
+  });
+
+  it('keeps an operator-closed audit outcome unknown rather than showing an update failure', async () => {
+    vi.mocked(getContainerUpdateState).mockReturnValue({
+      state: 'queued',
+      startedAt: Date.now() - 60_000,
+      actionId: 'action-pending-1',
+    });
+    vi.mocked(ResourceActionsAPI.getAction).mockResolvedValueOnce({
+      audit: {
+        id: 'action-pending-1',
+        state: 'failed',
+        result: { actionResultV2: { execution: { reasonCode: 'operator_force_failed' } } },
+      },
+    } as never);
+    render(() => (
+      <UpdateButton
+        agentId="agent-1"
+        containerId="container-1"
+        containerName="web"
+        resourceId="resource-1"
+        updateStatus={{ updateAvailable: true, lastChecked: 1 }}
+      />
+    ));
+
+    fireEvent.click(screen.getByRole('button', { name: /outcome not yet known/i }));
+    await waitFor(() =>
+      expect(markContainerUpdateInconclusive).toHaveBeenCalledWith(
+        'agent-1',
+        'container-1',
+        'action-pending-1',
+      ),
+    );
+    expect(markContainerUpdateError).not.toHaveBeenCalled();
+    expect(ResourceActionsAPI.planAction).not.toHaveBeenCalled();
+  });
+
+  it('uses explicit blue focus outlines on read-only locked update pills instead of dead outline-primary', () => {
+    render(() => (
+      <UpdateButton
+        agentId="agent-1"
+        containerId="container-locked"
+        containerName="web"
+        resourceId="resource-1"
+        updateStatus={{
+          updateAvailable: true,
+          currentDigest: 'sha256:current',
+          latestDigest: 'sha256:latest',
+          lastChecked: 1,
+        }}
+        actionReadiness={[
+          {
+            name: 'update',
+            available: false,
+            reasonCode: 'stale_inventory',
+            reason: 'Docker inventory for this host is stale.',
+          },
+        ]}
+      />
+    ));
+
+    const pill = screen.getByText('Update').closest('[tabindex="0"]');
+    expect(pill).not.toBeNull();
+    expect(pill).toHaveClass(
+      'focus-visible:outline-solid',
+      'focus-visible:outline-2',
+      'focus-visible:outline-offset-2',
+      'focus-visible:outline-blue-500',
+    );
+    expect(pill).not.toHaveClass('focus-visible:outline-primary');
+  });
+});
+
+describe('getUpdatePlanErrorMessage', () => {
+  it('prefers the availability refusal reason over the generic message', () => {
+    const error = Object.assign(new Error('Action execution is unavailable'), {
+      details: {
+        reasonCode: 'operation_receipt_unsupported',
+        reason: 'The Pulse agent on this host is still on an older version.',
+      },
+    });
+
+    expect(getUpdatePlanErrorMessage(error)).toBe(
+      'The Pulse agent on this host is still on an older version.',
+    );
+  });
+
+  it('falls back to the error message when no reason detail exists', () => {
+    expect(getUpdatePlanErrorMessage(new Error('Pulse refused the update plan.'))).toBe(
+      'Pulse refused the update plan.',
+    );
+  });
+
+  it('falls back to a default when the error is empty', () => {
+    expect(getUpdatePlanErrorMessage(new Error(''))).toBe('Failed to plan the update');
+    expect(getUpdatePlanErrorMessage(null)).toBe('Failed to plan the update');
+  });
+});

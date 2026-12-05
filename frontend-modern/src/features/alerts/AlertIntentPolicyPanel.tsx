@@ -1,0 +1,702 @@
+import { For, Show, createEffect, createMemo, createSignal, onMount, untrack } from 'solid-js';
+
+import {
+  AlertIntentPoliciesAPI,
+  type AlertIntentPolicyDocument,
+  type AlertIntentPolicyPreview,
+  type AlertIntentRule,
+  type AlertIntentSignal,
+} from '@/api/alertIntentPolicies';
+import { Button } from '@/components/shared/Button';
+import { CalloutCard } from '@/components/shared/CalloutCard';
+import { Card } from '@/components/shared/Card';
+import {
+  formCheckbox,
+  formControl,
+  formField,
+  formHelpText,
+  formLabel,
+} from '@/components/shared/Form';
+import { FormSelect } from '@/components/shared/FormSelect';
+import type { Resource } from '@/types/resource';
+import { buildDockerHostIdentities } from '@/features/docker/dockerHostIdentity';
+import { hasDockerRuntimeHostEvidence } from '@/utils/agentResources';
+import { getPreferredInfrastructureDisplayName } from '@/utils/resourceIdentity';
+
+const SIGNALS: ReadonlyArray<{ value: AlertIntentSignal; label: string }> = [
+  { value: 'state.offline', label: 'Offline / powered off' },
+  { value: 'incident.availability', label: 'Availability incident' },
+  { value: 'metric.cpu', label: 'CPU threshold' },
+  { value: 'metric.memory', label: 'Memory threshold' },
+  { value: 'metric.disk', label: 'Disk threshold' },
+  { value: 'metric.temperature', label: 'Temperature threshold' },
+];
+
+const MAX_GRACE_SECONDS = 30 * 24 * 60 * 60;
+
+const durationSeconds = (
+  value: string,
+  label: string,
+  options: { allowBlank?: boolean; positive?: boolean } = {},
+): number | undefined => {
+  const normalized = value.trim();
+  if (normalized === '' && options.allowBlank) return undefined;
+  if (!/^\d+$/.test(normalized)) {
+    throw new Error(`${label} must be a whole number of seconds.`);
+  }
+  const parsed = Number(normalized);
+  const minimum = options.positive ? 1 : 0;
+  if (!Number.isSafeInteger(parsed) || parsed < minimum || parsed > MAX_GRACE_SECONDS) {
+    throw new Error(
+      `${label} must be between ${minimum} and ${MAX_GRACE_SECONDS.toLocaleString()} seconds.`,
+    );
+  }
+  return parsed;
+};
+
+const detachedDocument = (document: AlertIntentPolicyDocument): AlertIntentPolicyDocument =>
+  structuredClone(document);
+
+const ruleFor = (
+  document: AlertIntentPolicyDocument | null,
+  resourceId: string,
+  signal: AlertIntentSignal,
+): AlertIntentRule => document?.resources?.[resourceId]?.[signal] ?? {};
+
+export interface AlertIntentPolicySelectionTarget {
+  resourceId: string;
+  signal: AlertIntentSignal;
+  /** Names a target the resource list does not hold, such as a machine sensor. */
+  label?: string;
+  requestId: number;
+}
+
+interface AlertIntentResourceOption {
+  id: string;
+  label: string;
+}
+
+export function AlertIntentPolicyPanel(props: {
+  resources: readonly Resource[];
+  selectionTarget?: AlertIntentPolicySelectionTarget | null;
+}) {
+  const [expanded, setExpanded] = createSignal(false);
+  const [document, setDocument] = createSignal<AlertIntentPolicyDocument | null>(null);
+  const [loading, setLoading] = createSignal(false);
+  const [saving, setSaving] = createSignal(false);
+  const [error, setError] = createSignal<string | null>(null);
+  const [message, setMessage] = createSignal<string | null>(null);
+
+  const [offlineGrace, setOfflineGrace] = createSignal('');
+  const [availabilityGrace, setAvailabilityGrace] = createSignal('');
+  const [honorOperatorState, setHonorOperatorState] = createSignal(false);
+  const [backupAware, setBackupAware] = createSignal(false);
+  const [backupPostGrace, setBackupPostGrace] = createSignal('60');
+  const [backupMaxDeferral, setBackupMaxDeferral] = createSignal('3600');
+
+  const sortedResources = createMemo(() =>
+    [...props.resources]
+      .filter((resource) => resource.id?.trim())
+      .sort((a, b) =>
+        getPreferredInfrastructureDisplayName(a).localeCompare(
+          getPreferredInfrastructureDisplayName(b),
+        ),
+      ),
+  );
+  // A row can target a child alert resource (a machine disk or sensor) that
+  // is not itself a listed resource. It joins the options under the row's own
+  // label rather than the selection falling back to an unrelated resource.
+  const [targetOption, setTargetOption] = createSignal<AlertIntentResourceOption | null>(null);
+  const dockerHostIdentities = createMemo(() =>
+    buildDockerHostIdentities(props.resources.filter(hasDockerRuntimeHostEvidence)),
+  );
+  const resourceOptions = createMemo<AlertIntentResourceOption[]>(() => {
+    const listed = sortedResources().map((resource) => {
+      const qualifier = hasDockerRuntimeHostEvidence(resource)
+        ? dockerHostIdentities().qualifierFor(resource)
+        : null;
+      const name = getPreferredInfrastructureDisplayName(resource);
+      return {
+        id: resource.id,
+        label: `${qualifier ? `${name} (${qualifier})` : name} · ${resource.type}`,
+      };
+    });
+    const target = targetOption();
+    return target && !listed.some((option) => option.id === target.id)
+      ? [target, ...listed]
+      : listed;
+  });
+  const [resourceId, setResourceId] = createSignal('');
+  const [signal, setSignal] = createSignal<AlertIntentSignal>('state.offline');
+  const [overrideGrace, setOverrideGrace] = createSignal('');
+  const [overrideOperatorMode, setOverrideOperatorMode] = createSignal<
+    'inherit' | 'honor' | 'ignore'
+  >('inherit');
+  const [overrideBackupMode, setOverrideBackupMode] = createSignal<
+    'inherit' | 'enabled' | 'disabled'
+  >('inherit');
+  const [overrideBackupPostGrace, setOverrideBackupPostGrace] = createSignal('60');
+  const [overrideBackupMaxDeferral, setOverrideBackupMaxDeferral] = createSignal('3600');
+  const [previewBackupActive, setPreviewBackupActive] = createSignal(false);
+  const [previewing, setPreviewing] = createSignal(false);
+  const [preview, setPreview] = createSignal<AlertIntentPolicyPreview | null>(null);
+  let panelElement: HTMLDivElement | undefined;
+
+  const selectedResource = createMemo(() =>
+    sortedResources().find((resource) => resource.id === resourceId()),
+  );
+
+  const load = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const loaded = await AlertIntentPoliciesAPI.get();
+      setDocument(loaded);
+      const offline =
+        loaded.resourceTypes?.guest?.['state.offline'] ?? loaded.defaults?.['state.offline'] ?? {};
+      const availability = loaded.defaults?.['incident.availability'] ?? {};
+      setOfflineGrace(offline.graceSeconds === undefined ? '' : String(offline.graceSeconds));
+      setAvailabilityGrace(
+        availability.graceSeconds === undefined ? '' : String(availability.graceSeconds),
+      );
+      setHonorOperatorState(offline.honorOperatorState ?? false);
+      setBackupAware(offline.backupOffline?.enabled ?? false);
+      setBackupPostGrace(String(offline.backupOffline?.postGraceSeconds ?? 60));
+      setBackupMaxDeferral(String(offline.backupOffline?.maxDeferralSeconds ?? 3600));
+      if (!resourceId() && resourceOptions().length > 0) {
+        setResourceId(resourceOptions()[0].id);
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Failed to load alert intent policies.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  onMount(() => void load());
+
+  createEffect(() => {
+    const options = resourceOptions();
+    const selected = resourceId();
+    if (options.length === 0) {
+      if (selected) setResourceId('');
+      return;
+    }
+    if (!options.some((option) => option.id === selected)) {
+      setResourceId(options[0].id);
+    }
+  });
+
+  createEffect(() => {
+    const target = props.selectionTarget;
+    if (!target) return;
+    const requestId = target.requestId;
+    // Untracked: a later inventory change must not replay this handoff over
+    // a selection the operator has changed since.
+    const listed = untrack(() =>
+      sortedResources().some((resource) => resource.id === target.resourceId),
+    );
+    setTargetOption(
+      listed ? null : { id: target.resourceId, label: target.label?.trim() || target.resourceId },
+    );
+    setResourceId(target.resourceId);
+    setSignal(target.signal);
+    setExpanded(true);
+    queueMicrotask(() => {
+      if (props.selectionTarget?.requestId !== requestId) return;
+      panelElement?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+    });
+  });
+
+  createEffect(() => {
+    const current = ruleFor(document(), resourceId(), signal());
+    setOverrideGrace(current.graceSeconds === undefined ? '' : String(current.graceSeconds));
+    setOverrideOperatorMode(
+      current.honorOperatorState === undefined
+        ? 'inherit'
+        : current.honorOperatorState
+          ? 'honor'
+          : 'ignore',
+    );
+    setOverrideBackupMode(
+      current.backupOffline === undefined
+        ? 'inherit'
+        : current.backupOffline.enabled
+          ? 'enabled'
+          : 'disabled',
+    );
+    setOverrideBackupPostGrace(String(current.backupOffline?.postGraceSeconds ?? 60));
+    setOverrideBackupMaxDeferral(String(current.backupOffline?.maxDeferralSeconds ?? 3600));
+    setPreview(null);
+  });
+
+  const persist = async (next: AlertIntentPolicyDocument, successMessage: string) => {
+    setSaving(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const updated = await AlertIntentPoliciesAPI.update(next);
+      setDocument(updated);
+      setMessage(successMessage);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Failed to save alert intent policies.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const saveDefaults = async () => {
+    const current = document();
+    if (!current) return;
+    let guestOfflineGrace: number | undefined;
+    let defaultAvailabilityGrace: number | undefined;
+    let postGrace = 0;
+    let maxDeferral = 0;
+    try {
+      guestOfflineGrace = durationSeconds(offlineGrace(), 'VM / container powered-off tolerance', {
+        allowBlank: true,
+      });
+      defaultAvailabilityGrace = durationSeconds(
+        availabilityGrace(),
+        'Default availability grace',
+        { allowBlank: true },
+      );
+      if (backupAware()) {
+        postGrace =
+          durationSeconds(backupPostGrace(), 'Post-backup grace') ??
+          /* istanbul ignore next -- nonblank input is required above */ 0;
+        maxDeferral =
+          durationSeconds(backupMaxDeferral(), 'Maximum backup deferral', {
+            positive: true,
+          }) ?? /* istanbul ignore next -- nonblank input is required above */ 0;
+      }
+    } catch (cause) {
+      setMessage(null);
+      setError(cause instanceof Error ? cause.message : 'Invalid alert tolerance.');
+      return;
+    }
+    const next = detachedDocument(current);
+    next.resourceTypes ??= {};
+    next.resourceTypes.guest ??= {};
+    const guestOffline: AlertIntentRule = {
+      ...(next.resourceTypes.guest['state.offline'] ?? {}),
+      honorOperatorState: honorOperatorState(),
+      backupOffline: backupAware()
+        ? {
+            enabled: true,
+            postGraceSeconds: postGrace,
+            maxDeferralSeconds: maxDeferral,
+          }
+        : { enabled: false },
+    };
+    if (guestOfflineGrace === undefined) {
+      delete guestOffline.graceSeconds;
+    } else {
+      guestOffline.graceSeconds = guestOfflineGrace;
+    }
+    next.resourceTypes.guest['state.offline'] = guestOffline;
+    next.defaults ??= {};
+    const availability: AlertIntentRule = {
+      ...(next.defaults['incident.availability'] ?? {}),
+      honorOperatorState: honorOperatorState(),
+    };
+    if (defaultAvailabilityGrace === undefined) {
+      delete availability.graceSeconds;
+    } else {
+      availability.graceSeconds = defaultAvailabilityGrace;
+    }
+    next.defaults['incident.availability'] = availability;
+    await persist(next, 'Default intent policy saved.');
+  };
+
+  const saveOverride = async () => {
+    const current = document();
+    const id = resourceId();
+    if (!current || !id) return;
+    let grace: number | undefined;
+    let postGrace = 0;
+    let maxDeferral = 0;
+    try {
+      grace = durationSeconds(overrideGrace(), 'Grace override', { allowBlank: true });
+      if (signal() === 'state.offline' && overrideBackupMode() === 'enabled') {
+        postGrace =
+          durationSeconds(overrideBackupPostGrace(), 'Post-backup grace') ??
+          /* istanbul ignore next -- nonblank input is required above */ 0;
+        maxDeferral =
+          durationSeconds(overrideBackupMaxDeferral(), 'Maximum deferral', {
+            positive: true,
+          }) ?? /* istanbul ignore next -- nonblank input is required above */ 0;
+      }
+    } catch (cause) {
+      setMessage(null);
+      setError(cause instanceof Error ? cause.message : 'Invalid alert tolerance.');
+      return;
+    }
+    const next = detachedDocument(current);
+    next.resources ??= {};
+    next.resources[id] ??= {};
+    const rule: AlertIntentRule = {};
+    if (grace !== undefined) {
+      rule.graceSeconds = grace;
+    }
+    if (overrideOperatorMode() !== 'inherit') {
+      rule.honorOperatorState = overrideOperatorMode() === 'honor';
+    }
+    if (signal() === 'state.offline' && overrideBackupMode() !== 'inherit') {
+      rule.backupOffline = {
+        enabled: overrideBackupMode() === 'enabled',
+        ...(overrideBackupMode() === 'enabled'
+          ? { postGraceSeconds: postGrace, maxDeferralSeconds: maxDeferral }
+          : {}),
+      };
+    }
+    if (Object.keys(rule).length === 0) {
+      delete next.resources[id][signal()];
+      if (Object.keys(next.resources[id]).length === 0) delete next.resources[id];
+    } else {
+      next.resources[id][signal()] = rule;
+    }
+    await persist(next, 'Resource intent override saved.');
+  };
+
+  const removeOverride = async () => {
+    const current = document();
+    const id = resourceId();
+    if (!current || !id || !current.resources?.[id]?.[signal()]) return;
+    const next = detachedDocument(current);
+    delete next.resources?.[id]?.[signal()];
+    if (next.resources?.[id] && Object.keys(next.resources[id]).length === 0) {
+      delete next.resources[id];
+    }
+    await persist(next, 'Resource intent override removed.');
+  };
+
+  const runPreview = async () => {
+    const resource = selectedResource();
+    if (!resource) return;
+    setPreviewing(true);
+    setError(null);
+    try {
+      setPreview(
+        await AlertIntentPoliciesAPI.preview({
+          resourceId: resource.id,
+          resourceType: resource.type,
+          signal: signal(),
+          conditionActive: true,
+          firstMatchedAt: new Date().toISOString(),
+          ...(signal() === 'state.offline'
+            ? {
+                backupActive: previewBackupActive(),
+                backupObservedAt: new Date().toISOString(),
+              }
+            : {}),
+        }),
+      );
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Failed to preview alert intent policy.');
+    } finally {
+      setPreviewing(false);
+    }
+  };
+
+  const hasSelectedOverride = createMemo(() =>
+    Boolean(document()?.resources?.[resourceId()]?.[signal()]),
+  );
+
+  return (
+    <Card
+      id="alert-intent-policy-panel"
+      ref={panelElement}
+      padding="sm"
+      class="space-y-3 scroll-mt-24 sm:px-4 sm:py-3"
+    >
+      <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+        <div class="min-w-0">
+          <h2 class="text-sm font-semibold text-base-content">Alert intent & grace</h2>
+          <p class="mt-0.5 text-xs text-muted">
+            Delay expected transients, honor operator maintenance state, and extend guest offline
+            grace while a backup is active.
+          </p>
+        </div>
+        <Button
+          variant="secondary"
+          size="sm"
+          class="shrink-0 self-start whitespace-nowrap sm:self-center"
+          onClick={() => setExpanded((value) => !value)}
+        >
+          {expanded() ? 'Hide policies' : 'Configure policies'}
+        </Button>
+      </div>
+
+      <Show when={error()}>
+        {(text) => <CalloutCard role="alert" tone="danger" scale="compact" description={text()} />}
+      </Show>
+      <Show when={message()}>
+        {(text) => (
+          <CalloutCard role="status" tone="success" scale="compact" description={text()} />
+        )}
+      </Show>
+
+      <Show when={expanded()}>
+        <Show
+          when={!loading() && document()}
+          fallback={<div class="text-sm text-muted">Loading intent policies…</div>}
+        >
+          <div class="grid gap-4 border-t border-border pt-4 sm:grid-cols-2 lg:grid-cols-3">
+            <label class={formField}>
+              <span class={formLabel}>VM / container powered-off tolerance (seconds)</span>
+              <input
+                class={formControl}
+                type="number"
+                inputMode="numeric"
+                min="0"
+                max={MAX_GRACE_SECONDS}
+                step="1"
+                value={offlineGrace()}
+                onInput={(event) => setOfflineGrace(event.currentTarget.value)}
+                placeholder="Use inherited behavior"
+              />
+              <span class={formHelpText}>
+                Blank inherits the existing policy. 0 alerts on the first stopped observation.
+              </span>
+            </label>
+            <label class={formField}>
+              <span class={formLabel}>Default availability grace (seconds)</span>
+              <input
+                class={formControl}
+                type="number"
+                inputMode="numeric"
+                min="0"
+                max={MAX_GRACE_SECONDS}
+                step="1"
+                value={availabilityGrace()}
+                onInput={(event) => setAvailabilityGrace(event.currentTarget.value)}
+                placeholder="Use inherited behavior"
+              />
+            </label>
+            <label class="flex items-center gap-3 rounded-md border border-border px-3 py-2">
+              <input
+                type="checkbox"
+                class={formCheckbox}
+                checked={honorOperatorState()}
+                onChange={(event) => setHonorOperatorState(event.currentTarget.checked)}
+              />
+              <span class="text-sm text-base-content">
+                Honor maintenance and intentionally-offline state
+              </span>
+            </label>
+            <label class="flex items-center gap-3 rounded-md border border-border px-3 py-2">
+              <input
+                type="checkbox"
+                class={formCheckbox}
+                checked={backupAware()}
+                onChange={(event) => setBackupAware(event.currentTarget.checked)}
+              />
+              <span class="text-sm text-base-content">
+                Extend offline grace during Proxmox backups
+              </span>
+            </label>
+            <label class={formField}>
+              <span class={formLabel}>Post-backup grace (seconds)</span>
+              <input
+                class={formControl}
+                type="number"
+                inputMode="numeric"
+                min="0"
+                max={MAX_GRACE_SECONDS}
+                step="1"
+                disabled={!backupAware()}
+                value={backupPostGrace()}
+                onInput={(event) => setBackupPostGrace(event.currentTarget.value)}
+              />
+            </label>
+            <label class={formField}>
+              <span class={formLabel}>Maximum backup deferral (seconds)</span>
+              <input
+                class={formControl}
+                type="number"
+                inputMode="numeric"
+                min="1"
+                max={MAX_GRACE_SECONDS}
+                step="1"
+                disabled={!backupAware()}
+                value={backupMaxDeferral()}
+                onInput={(event) => setBackupMaxDeferral(event.currentTarget.value)}
+              />
+              <span class={formHelpText}>
+                Hard cap prevents a stale backup signal from hiding a real outage.
+              </span>
+            </label>
+          </div>
+          <div class="flex justify-end">
+            <Button
+              variant="primary"
+              isLoading={saving()}
+              disabled={saving()}
+              onClick={() => void saveDefaults()}
+            >
+              Save defaults
+            </Button>
+          </div>
+
+          <div class="space-y-4 border-t border-border pt-4">
+            <div>
+              <h3 class="text-sm font-semibold text-base-content">
+                Per-resource override and preview
+              </h3>
+              <p class="mt-1 text-xs text-muted">
+                Resource values override type and global policies field by field.
+              </p>
+            </div>
+            <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              <FormSelect
+                label="Resource"
+                value={resourceId()}
+                onChange={(event) => setResourceId(event.currentTarget.value)}
+                fieldClass="lg:col-span-2"
+              >
+                <For each={resourceOptions()}>
+                  {(option) => <option value={option.id}>{option.label}</option>}
+                </For>
+              </FormSelect>
+              <FormSelect
+                label="Signal"
+                value={signal()}
+                onChange={(event) => setSignal(event.currentTarget.value as AlertIntentSignal)}
+              >
+                <For each={SIGNALS}>
+                  {(item) => <option value={item.value}>{item.label}</option>}
+                </For>
+              </FormSelect>
+              <label class={formField}>
+                <span class={formLabel}>Grace override (seconds)</span>
+                <input
+                  class={formControl}
+                  type="number"
+                  inputMode="numeric"
+                  min="0"
+                  max={MAX_GRACE_SECONDS}
+                  step="1"
+                  value={overrideGrace()}
+                  onInput={(event) => setOverrideGrace(event.currentTarget.value)}
+                  placeholder="Inherit"
+                />
+                <span class={formHelpText}>Leave blank to inherit. 0 means no wait.</span>
+              </label>
+              <FormSelect
+                label="Operator state override"
+                value={overrideOperatorMode()}
+                onChange={(event) =>
+                  setOverrideOperatorMode(
+                    event.currentTarget.value as 'inherit' | 'honor' | 'ignore',
+                  )
+                }
+              >
+                <option value="inherit">Inherit</option>
+                <option value="honor">Honor operator state</option>
+                <option value="ignore">Ignore operator state</option>
+              </FormSelect>
+              <Show when={signal() === 'state.offline'}>
+                <FormSelect
+                  label="Backup handling override"
+                  value={overrideBackupMode()}
+                  onChange={(event) =>
+                    setOverrideBackupMode(
+                      event.currentTarget.value as 'inherit' | 'enabled' | 'disabled',
+                    )
+                  }
+                >
+                  <option value="inherit">Inherit</option>
+                  <option value="enabled">Extend during backups</option>
+                  <option value="disabled">Do not extend</option>
+                </FormSelect>
+                <label class={formField}>
+                  <span class={formLabel}>Post-backup grace</span>
+                  <input
+                    class={formControl}
+                    type="number"
+                    inputMode="numeric"
+                    min="0"
+                    max={MAX_GRACE_SECONDS}
+                    step="1"
+                    disabled={overrideBackupMode() !== 'enabled'}
+                    value={overrideBackupPostGrace()}
+                    onInput={(event) => setOverrideBackupPostGrace(event.currentTarget.value)}
+                  />
+                </label>
+                <label class={formField}>
+                  <span class={formLabel}>Maximum deferral</span>
+                  <input
+                    class={formControl}
+                    type="number"
+                    inputMode="numeric"
+                    min="1"
+                    max={MAX_GRACE_SECONDS}
+                    step="1"
+                    disabled={overrideBackupMode() !== 'enabled'}
+                    value={overrideBackupMaxDeferral()}
+                    onInput={(event) => setOverrideBackupMaxDeferral(event.currentTarget.value)}
+                  />
+                </label>
+                <label class="flex items-center gap-3 rounded-md border border-border px-3 py-2">
+                  <input
+                    type="checkbox"
+                    class={formCheckbox}
+                    checked={previewBackupActive()}
+                    onChange={(event) => setPreviewBackupActive(event.currentTarget.checked)}
+                  />
+                  <span class="text-sm text-base-content">Preview with backup active</span>
+                </label>
+              </Show>
+            </div>
+            <div class="flex flex-wrap justify-end gap-2">
+              <Show when={hasSelectedOverride()}>
+                <Button variant="danger" disabled={saving()} onClick={() => void removeOverride()}>
+                  Remove override
+                </Button>
+              </Show>
+              <Button
+                variant="secondary"
+                isLoading={previewing()}
+                disabled={!selectedResource() || previewing()}
+                title={
+                  selectedResource()
+                    ? undefined
+                    : 'Preview is available for listed resources, not machine disks or sensors.'
+                }
+                onClick={() => void runPreview()}
+              >
+                Preview current policy
+              </Button>
+              <Button
+                variant="primary"
+                isLoading={saving()}
+                disabled={!resourceId() || saving()}
+                onClick={() => void saveOverride()}
+              >
+                Save override
+              </Button>
+            </div>
+            <Show when={preview()}>
+              {(result) => (
+                <CalloutCard
+                  role="status"
+                  tone={
+                    result().status === 'would_activate'
+                      ? 'danger'
+                      : result().status === 'expected_transient'
+                        ? 'info'
+                        : 'warning'
+                  }
+                  scale="compact"
+                  title={result().status.replace(/_/g, ' ')}
+                  description={`${result().reason.replace(/_/g, ' ')} · ${result().effective.graceSeconds}s grace${result().remainingSeconds ? ` · ${result().remainingSeconds}s remaining` : ''}`}
+                />
+              )}
+            </Show>
+          </div>
+        </Show>
+      </Show>
+    </Card>
+  );
+}

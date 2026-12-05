@@ -1,0 +1,332 @@
+import { t } from '@/i18n';
+import { Show, createMemo, type Component } from 'solid-js';
+import { TableCell, TableRow } from '@/components/shared/Table';
+import { asTrimmedString } from '@/utils/stringUtils';
+import { filterChipStatusDot } from '@/components/shared/FilterBar';
+import {
+  PlatformWindowedRows,
+  PlatformSortableTableHead,
+  PlatformTableEmptyState,
+  PlatformTableRelativeTimeValue,
+  PlatformTableToolbar,
+  createPlatformTableFilterState,
+  createPlatformTableSortState,
+  formatPlatformTableDateTimeValue,
+  getPlatformTableCellClassForKind,
+  getPlatformTableDateTimeSortValue,
+  type PlatformTableFilterOption,
+  PlatformTableShell,
+  type PlatformTableSortValue,
+  withPlatformStatusCounts,
+} from '@/features/platformPage/sharedPlatformPage';
+import {
+  PlatformResourceDetailToggleButton,
+  PlatformResourceDetailTableRow,
+  createPlatformResourceDetailState,
+  createPlatformResourceLabelResolver,
+  getPlatformResourceDetailRowClass,
+} from '@/features/platformPage/PlatformResourceDetailTableRow';
+import {
+  DockerResourceNameCell,
+  DockerStaleDataCue,
+  DockerStaleReadingsNotice,
+  dockerByteValue,
+  dockerNumberValue,
+  dockerResourceName,
+  dockerTextValue,
+  type DockerNativeTableProps,
+} from './DockerNativeTableShared';
+import {
+  applyDockerSourceFreshness,
+  filterDockerStorageResources,
+  getDockerStaleNotice,
+  type DockerStorageFilter,
+} from './dockerPageModel';
+
+const getDockerVolumeFilterOptions = (): PlatformTableFilterOption<DockerStorageFilter>[] => [
+  { value: 'all', label: t('dock.common.all') },
+  {
+    value: 'active',
+    label: t('dock.common.inUse'),
+    tone: 'success',
+    leading: filterChipStatusDot('bg-emerald-500'),
+  },
+  {
+    value: 'reclaimable',
+    label: t('dock.common.unused'),
+    tone: 'warning',
+    leading: filterChipStatusDot('bg-amber-500'),
+  },
+];
+import type { Resource } from '@/types/resource';
+import { getSimpleStatusIndicator } from '@/utils/status';
+
+const DOCKER_VOLUME_SORT_KEYS = [
+  'volume',
+  'driver',
+  'scope',
+  'size',
+  'refs',
+  'created',
+  'mountpoint',
+] as const;
+
+type DockerVolumeSortKey = (typeof DOCKER_VOLUME_SORT_KEYS)[number];
+
+const getDockerVolumeSortValue = (
+  resource: Resource,
+  key: DockerVolumeSortKey,
+): PlatformTableSortValue => {
+  switch (key) {
+    case 'volume':
+      return dockerResourceName(resource);
+    case 'driver':
+      return asTrimmedString(resource.docker?.driver) || null;
+    case 'scope':
+      return asTrimmedString(resource.docker?.scope) || null;
+    case 'size':
+      return typeof resource.docker?.sizeBytes === 'number' && resource.docker.sizeBytes > 0
+        ? resource.docker.sizeBytes
+        : null;
+    case 'refs':
+      return typeof resource.docker?.refCount === 'number' ? resource.docker.refCount : null;
+    case 'created':
+      return getPlatformTableDateTimeSortValue(resource.docker?.createdAt);
+    case 'mountpoint':
+      return asTrimmedString(resource.docker?.mountpoint) || null;
+    default:
+      key satisfies never;
+      return null;
+  }
+};
+
+export const DockerVolumesTable: Component<
+  Omit<DockerNativeTableProps, 'externalStatus'> & {
+    externalFilter?: () => DockerStorageFilter;
+  }
+> = (props) => {
+  const tableState = createPlatformTableFilterState({
+    resources: () => props.resources,
+    initialStatus: 'all' as DockerStorageFilter,
+    filter: filterDockerStorageResources,
+    externalSearch: props.externalSearch,
+    externalStatus: props.externalFilter,
+  });
+  const drawer = createPlatformResourceDetailState({ idPrefix: 'docker-volume-drawer' });
+  const resolveResourceLabel = createPlatformResourceLabelResolver(() => props.resources);
+  const sort = createPlatformTableSortState({
+    storageKey: 'dockerVolumes',
+    sortKeys: DOCKER_VOLUME_SORT_KEYS,
+    descendingFirst: ['size', 'refs', 'created'],
+  });
+  const sortedRows = createMemo(() =>
+    sort.sortRows(tableState.filtered(), getDockerVolumeSortValue),
+  );
+
+  return (
+    <Show
+      when={props.resources.length > 0}
+      fallback={
+        <PlatformTableEmptyState
+          icon={props.emptyIcon}
+          title={props.emptyTitle}
+          description={props.emptyDescription}
+        />
+      }
+    >
+      <div class="space-y-3">
+        <Show when={props.showToolbar !== false}>
+          <PlatformTableToolbar
+            search={tableState.search}
+            onSearchChange={tableState.setSearch}
+            searchPlaceholder={t('dock.vol.search')}
+            searchSuggestions={tableState.searchSuggestions}
+            status={tableState.status()}
+            onStatusChange={tableState.setStatus}
+            statusOptions={withPlatformStatusCounts(
+              getDockerVolumeFilterOptions(),
+              tableState.countForStatus,
+            )}
+            visible={tableState.visible()}
+            total={tableState.total()}
+            rowNoun={t('dock.vol.rowNoun')}
+            hasActiveFilters={tableState.hasActiveFilters()}
+            onResetFilters={tableState.resetFilters}
+          />
+        </Show>
+
+        <Show
+          when={tableState.filtered().length > 0}
+          fallback={
+            <PlatformTableEmptyState
+              icon={props.emptyIcon}
+              title={t('dock.vol.noMatchTitle')}
+              description={t('dock.vol.noMatchDesc')}
+            />
+          }
+        >
+          <PlatformTableShell
+            title={props.title ?? t('dock.common.volumes')}
+            tableClass="min-w-full table-fixed text-xs md:min-w-[1120px]"
+            header={
+              <>
+                <PlatformSortableTableHead
+                  kind="name"
+                  sort={sort}
+                  sortKey="volume"
+                  class="platform-table-mobile-w-30 md:w-[22%]"
+                >
+                  Volume
+                </PlatformSortableTableHead>
+                <PlatformSortableTableHead
+                  kind="text"
+                  sort={sort}
+                  sortKey="driver"
+                  class="platform-table-phone-hidden md:w-[12%]"
+                >
+                  {t('dock.common.driver')}
+                </PlatformSortableTableHead>
+                <PlatformSortableTableHead
+                  kind="text"
+                  sort={sort}
+                  sortKey="scope"
+                  class="platform-table-phone-hidden md:w-[10%]"
+                >
+                  {t('dock.common.scope')}
+                </PlatformSortableTableHead>
+                <PlatformSortableTableHead
+                  kind="numeric-value"
+                  sort={sort}
+                  sortKey="size"
+                  class="platform-table-mobile-w-15 md:w-[10%]"
+                >
+                  {t('dock.common.size')}
+                </PlatformSortableTableHead>
+                <PlatformSortableTableHead
+                  kind="numeric-value"
+                  sort={sort}
+                  sortKey="refs"
+                  class="platform-table-mobile-w-15 md:w-[8%]"
+                >
+                  {t('dock.vol.colRefs')}
+                </PlatformSortableTableHead>
+                <PlatformSortableTableHead
+                  kind="text"
+                  sort={sort}
+                  sortKey="created"
+                  class="platform-table-mobile-w-15 md:w-[14%]"
+                >
+                  {t('dock.common.created')}
+                </PlatformSortableTableHead>
+                <PlatformSortableTableHead
+                  kind="text"
+                  sort={sort}
+                  sortKey="mountpoint"
+                  class="hidden md:table-cell md:w-[24%]"
+                >
+                  {t('dock.vol.colMountpoint')}
+                </PlatformSortableTableHead>
+              </>
+            }
+            body={
+              <>
+                <PlatformWindowedRows items={sortedRows} estimatedRowHeight={32}>
+                  {(resource) => {
+                    const staleNotice = () => getDockerStaleNotice(resource);
+                    const indicator = () =>
+                      applyDockerSourceFreshness(
+                        resource,
+                        getSimpleStatusIndicator(resource.status),
+                      );
+                    const detailRowId = () => drawer.detailRowId(resource);
+                    const isExpanded = () => drawer.isExpanded(resource);
+                    return (
+                      <>
+                        <TableRow
+                          class={`${getPlatformResourceDetailRowClass(isExpanded())} text-[11px] sm:text-xs`}
+                          data-docker-volume-row={resource.id}
+                          onClick={() => drawer.toggle(resource)}
+                        >
+                          <DockerResourceNameCell
+                            resource={resource}
+                            indicator={indicator()}
+                            detail={<DockerStaleDataCue notice={staleNotice()} scope="volume" />}
+                            detailToggle={
+                              <PlatformResourceDetailToggleButton
+                                expanded={isExpanded()}
+                                resourceLabel={dockerResourceName(resource)}
+                                controlsId={detailRowId()}
+                                onToggle={() => drawer.toggle(resource)}
+                              />
+                            }
+                          />
+                          <TableCell
+                            class={`${getPlatformTableCellClassForKind('text')} platform-table-phone-hidden text-base-content`}
+                          >
+                            {dockerTextValue(resource.docker?.driver)}
+                          </TableCell>
+                          <TableCell
+                            class={`${getPlatformTableCellClassForKind('text')} platform-table-phone-hidden text-base-content`}
+                          >
+                            {dockerTextValue(resource.docker?.scope)}
+                          </TableCell>
+                          <TableCell
+                            class={`${getPlatformTableCellClassForKind('numeric-value')} text-base-content`}
+                          >
+                            {dockerByteValue(resource.docker?.sizeBytes)}
+                          </TableCell>
+                          <TableCell
+                            class={`${getPlatformTableCellClassForKind('numeric-value')} text-base-content`}
+                          >
+                            {dockerNumberValue(resource.docker?.refCount)}
+                          </TableCell>
+                          <TableCell
+                            class={`${getPlatformTableCellClassForKind('text')} text-base-content`}
+                          >
+                            <span
+                              class="block truncate"
+                              title={formatPlatformTableDateTimeValue(resource.docker?.createdAt)}
+                            >
+                              <PlatformTableRelativeTimeValue
+                                value={resource.docker?.createdAt}
+                                compact={false}
+                              />
+                            </span>
+                          </TableCell>
+                          <TableCell
+                            class={`${getPlatformTableCellClassForKind('text')} hidden text-base-content md:table-cell`}
+                          >
+                            <span
+                              class="block truncate"
+                              title={dockerTextValue(resource.docker?.mountpoint)}
+                            >
+                              {dockerTextValue(resource.docker?.mountpoint)}
+                            </span>
+                          </TableCell>
+                        </TableRow>
+                        <PlatformResourceDetailTableRow
+                          resource={resource}
+                          statusIndicator={indicator()}
+                          open={isExpanded()}
+                          detailRowId={detailRowId()}
+                          colSpan={7}
+                          resolveResourceLabel={resolveResourceLabel}
+                          context={
+                            <DockerStaleReadingsNotice notice={staleNotice()} class="mb-3" />
+                          }
+                          onClose={() => drawer.close(resource)}
+                        />
+                      </>
+                    );
+                  }}
+                </PlatformWindowedRows>
+              </>
+            }
+          />
+        </Show>
+      </div>
+    </Show>
+  );
+};
+
+export default DockerVolumesTable;

@@ -1,0 +1,347 @@
+import { t } from '@/i18n';
+import { Show, type Component, type JSX } from 'solid-js';
+import { StatusDot } from '@/components/shared/StatusDot';
+import { TableCell, TableHead, TableRow } from '@/components/shared/Table';
+import { InlineDetailTableRow } from '@/components/shared/InlineDetailTableRow';
+import {
+  InlineDetailPanel,
+  compactDetailRows,
+  compactDetailSections,
+  makeDetailRow,
+  type DetailSection,
+} from '@/components/shared/DetailSectionTable';
+import { RecordOwnerLink } from '@/features/platformPage/RecordOwnerLink';
+import {
+  PlatformResourceDetailToggleButton,
+  createPlatformResourceDetailState,
+  getPlatformResourceDetailRowClass,
+} from '@/features/platformPage/PlatformResourceDetailTableRow';
+import { getSimpleStatusIndicator } from '@/utils/status';
+import { asTrimmedString } from '@/utils/stringUtils';
+import { filterChipStatusDot } from '@/components/shared/FilterBar';
+import {
+  PlatformWindowedRows,
+  PlatformResponsiveTableLabel,
+  PlatformTableEmptyState,
+  PlatformTableToolbar,
+  createPlatformTableFilterState,
+  formatPlatformTableBytesValue,
+  getPlatformTableCellClassForKind,
+  getPlatformTableHeadClassForKind,
+  type PlatformTableFilterOption,
+  PlatformTableShell,
+  withPlatformStatusCounts,
+} from '@/features/platformPage/sharedPlatformPage';
+import type { DockerStorageUsageMeta, Resource } from '@/types/resource';
+import {
+  applyDockerSourceFreshness,
+  filterDockerStorageResources,
+  getDockerStaleNotice,
+  hasDockerEngineStorageUsage,
+  hasDockerStorageUsageBucket,
+  type DockerStorageFilter,
+} from './dockerPageModel';
+
+const getDockerStorageUsageFilterOptions = (): PlatformTableFilterOption<DockerStorageFilter>[] => [
+  { value: 'all', label: t('dock.common.all') },
+  {
+    value: 'reclaimable',
+    label: t('dock.common.reclaimable'),
+    tone: 'warning',
+    leading: filterChipStatusDot('bg-amber-500'),
+  },
+  {
+    value: 'active',
+    label: t('dock.common.active'),
+    tone: 'success',
+    leading: filterChipStatusDot('bg-emerald-500'),
+  },
+];
+import {
+  DockerStaleDataCue,
+  DockerStaleReadingsNotice,
+  dockerResourceName,
+} from './DockerNativeTableShared';
+import { useDockerHostIdentities } from './dockerHostIdentity';
+
+const bucketValue = (bucket?: DockerStorageUsageMeta): JSX.Element => {
+  if (!hasDockerStorageUsageBucket(bucket)) return <span class="text-muted">—</span>;
+  const totalSize = bucket?.totalSizeBytes ?? 0;
+  const reclaimable = bucket?.reclaimableBytes ?? 0;
+  const count = bucket?.totalCount ?? 0;
+  const active = bucket?.activeCount ?? 0;
+  return (
+    <span
+      class="block truncate tabular-nums text-base-content"
+      title={t('dock.su.bucketTitle', {
+        total: formatPlatformTableBytesValue(totalSize, '0 B'),
+        active,
+        count,
+        reclaimable: formatPlatformTableBytesValue(reclaimable, '0 B'),
+      })}
+    >
+      {formatPlatformTableBytesValue(totalSize, '0 B')} · {active}/{count}
+    </span>
+  );
+};
+
+const STORAGE_BUCKETS: ReadonlyArray<{
+  label: () => string;
+  bucket: (host: Resource) => DockerStorageUsageMeta | undefined;
+}> = [
+  { label: () => t('dock.tab.images'), bucket: (host) => host.docker?.imagesUsage },
+  { label: () => t('dock.common.containers'), bucket: (host) => host.docker?.containersUsage },
+  { label: () => t('dock.common.volumes'), bucket: (host) => host.docker?.volumesUsage },
+  { label: () => t('dock.su.buildCache'), bucket: (host) => host.docker?.buildCacheUsage },
+];
+
+const bucketSection = (label: string, bucket?: DockerStorageUsageMeta): DetailSection | null => {
+  if (!hasDockerStorageUsageBucket(bucket)) return null;
+  const reclaimable = bucket?.reclaimableBytes ?? 0;
+  return {
+    label,
+    rows: compactDetailRows([
+      makeDetailRow(t('dock.common.size'), formatPlatformTableBytesValue(bucket?.totalSizeBytes ?? 0, '0 B')),
+      makeDetailRow(
+        t('dock.common.inUse'),
+        t('dock.su.countOf', {
+          active: bucket?.activeCount ?? 0,
+          total: bucket?.totalCount ?? 0,
+        }),
+      ),
+      makeDetailRow(t('dock.common.reclaimable'), formatPlatformTableBytesValue(reclaimable, '0 B'), {
+        tone: reclaimable > 0 ? 'accent' : 'muted',
+      }),
+    ]),
+  };
+};
+
+// What the operator came for: how much `docker system prune` would give back.
+const storageSummary = (host: Resource): string => {
+  const reclaimable = STORAGE_BUCKETS.reduce(
+    (total, entry) => total + (entry.bucket(host)?.reclaimableBytes ?? 0),
+    0,
+  );
+  return reclaimable > 0
+    ? t('dock.su.reclaimableTotal', {
+        size: formatPlatformTableBytesValue(reclaimable, '0 B'),
+      })
+    : t('dock.su.nothingReclaimable');
+};
+
+const StorageUsageDetail: Component<{ host: Resource; onClose: () => void }> = (props) => {
+  const hostIdentities = useDockerHostIdentities();
+  const staleNotice = () => getDockerStaleNotice(props.host);
+  const indicator = () =>
+    applyDockerSourceFreshness(props.host, getSimpleStatusIndicator(props.host.status));
+  const hostname = () =>
+    asTrimmedString(props.host.docker?.hostname)
+      ? hostIdentities().labelFor(props.host)
+      : dockerResourceName(props.host);
+  return (
+    <InlineDetailPanel
+      testId="docker-storage-detail"
+      detailFor={props.host.id}
+      title={dockerResourceName(props.host)}
+      status={indicator()}
+      summary={storageSummary(props.host)}
+      actions={
+        <RecordOwnerLink subject={{ id: props.host.id, name: hostname(), type: 'docker-host' }} />
+      }
+      sections={compactDetailSections(
+        STORAGE_BUCKETS.map((entry) => bucketSection(entry.label(), entry.bucket(props.host))),
+      )}
+      onClose={props.onClose}
+    >
+      <DockerStaleReadingsNotice notice={staleNotice()} />
+    </InlineDetailPanel>
+  );
+};
+
+export const DockerStorageUsageTable: Component<{
+  hosts: Resource[];
+  sourceCount?: number;
+  emptyIcon: JSX.Element;
+  emptyTitle: string;
+  emptyDescription: string;
+  showToolbar?: boolean;
+  externalSearch?: () => string;
+  externalFilter?: () => DockerStorageFilter;
+}> = (props) => {
+  const storageHosts = () => props.hosts.filter(hasDockerEngineStorageUsage);
+  const tableState = createPlatformTableFilterState({
+    resources: storageHosts,
+    initialStatus: 'all' as DockerStorageFilter,
+    filter: filterDockerStorageResources,
+    externalSearch: props.externalSearch,
+    externalStatus: props.externalFilter,
+  });
+  const drawer = createPlatformResourceDetailState({ idPrefix: 'docker-storage-detail' });
+  const hasFilteredSourceRows = () => (props.sourceCount ?? props.hosts.length) > 0;
+
+  return (
+    <Show
+      when={storageHosts().length > 0}
+      fallback={
+        <PlatformTableEmptyState
+          icon={props.emptyIcon}
+          title={
+            hasFilteredSourceRows() ? t('dock.su.noneReportedTitle') : props.emptyTitle
+          }
+          description={
+            hasFilteredSourceRows()
+              ? t('dock.su.noneReportedDesc')
+              : props.emptyDescription
+          }
+        />
+      }
+    >
+      <div class="space-y-3">
+        <Show when={props.showToolbar !== false}>
+          <PlatformTableToolbar
+            search={tableState.search}
+            onSearchChange={tableState.setSearch}
+            searchPlaceholder={t('dock.su.search')}
+            searchSuggestions={tableState.searchSuggestions}
+            status={tableState.status()}
+            onStatusChange={tableState.setStatus}
+            statusOptions={withPlatformStatusCounts(
+              getDockerStorageUsageFilterOptions(),
+              tableState.countForStatus,
+            )}
+            visible={tableState.visible()}
+            total={tableState.total()}
+            rowNoun={t('dock.hosts.rowNoun')}
+            hasActiveFilters={tableState.hasActiveFilters()}
+            onResetFilters={tableState.resetFilters}
+          />
+        </Show>
+
+        <Show
+          when={tableState.filtered().length > 0}
+          fallback={
+            <PlatformTableEmptyState
+              icon={props.emptyIcon}
+              title={t('dock.su.noMatchTitle')}
+              description={t('dock.su.noMatchDesc')}
+            />
+          }
+        >
+          <PlatformTableShell
+            title={t('dock.su.title')}
+            tableClass="min-w-full table-fixed text-xs md:min-w-[1080px]"
+            header={
+              <>
+                <TableHead
+                  class={`${getPlatformTableHeadClassForKind('name')} platform-table-mobile-w-30 md:w-[22%]`}
+                >
+                  {t('dock.common.host')}
+                </TableHead>
+                <TableHead
+                  class={`${getPlatformTableHeadClassForKind('numeric-value')} platform-table-mobile-w-15 md:w-[19%]`}
+                >
+                  {t('dock.tab.images')}
+                </TableHead>
+                <TableHead
+                  class={`${getPlatformTableHeadClassForKind('numeric-value')} platform-table-mobile-w-15 md:w-[19%]`}
+                >
+                  <PlatformResponsiveTableLabel compact={t('dock.su.ctrsShort')} full={t('dock.common.containers')} />
+                </TableHead>
+                <TableHead
+                  class={`${getPlatformTableHeadClassForKind('numeric-value')} platform-table-mobile-w-15 md:w-[20%]`}
+                >
+                  <PlatformResponsiveTableLabel compact={t('dock.su.volsShort')} full={t('dock.common.volumes')} />
+                </TableHead>
+                <TableHead
+                  class={`${getPlatformTableHeadClassForKind('numeric-value')} platform-table-mobile-w-15 md:w-[20%]`}
+                >
+                  <PlatformResponsiveTableLabel compact="Cache" full={t('dock.su.buildCacheTitle')} />
+                </TableHead>
+              </>
+            }
+            body={
+              <>
+                <PlatformWindowedRows items={tableState.filtered} estimatedRowHeight={32}>
+                  {(host) => {
+                    const name = () => asTrimmedString(host.name) || host.id;
+                    const staleNotice = () => getDockerStaleNotice(host);
+                    const indicator = () =>
+                      applyDockerSourceFreshness(host, getSimpleStatusIndicator(host.status));
+                    const detailRowId = () => drawer.detailRowId(host);
+                    const isExpanded = () => drawer.isExpanded(host);
+                    return (
+                      <>
+                        <TableRow
+                          class={`${getPlatformResourceDetailRowClass(isExpanded())} text-[11px] sm:text-xs`}
+                          data-docker-storage-row={host.id}
+                          onClick={() => drawer.toggle(host)}
+                        >
+                          <TableCell class={getPlatformTableCellClassForKind('name')}>
+                            <div class="flex min-w-0 items-center gap-2">
+                              <PlatformResourceDetailToggleButton
+                                expanded={isExpanded()}
+                                resourceLabel={name()}
+                                controlsId={detailRowId()}
+                                onToggle={() => drawer.toggle(host)}
+                              />
+                              <StatusDot
+                                size="sm"
+                                variant={indicator().variant}
+                                title={indicator().label}
+                                ariaHidden
+                              />
+                              <div class="flex min-w-0 flex-1 items-center gap-1.5">
+                                <span
+                                  class="truncate font-semibold text-base-content"
+                                  title={name()}
+                                >
+                                  {name()}
+                                </span>
+                                <DockerStaleDataCue notice={staleNotice()} scope="storage-usage" />
+                              </div>
+                            </div>
+                          </TableCell>
+                          <TableCell
+                            class={`${getPlatformTableCellClassForKind('numeric-value')} text-base-content`}
+                          >
+                            {bucketValue(host.docker?.imagesUsage)}
+                          </TableCell>
+                          <TableCell
+                            class={`${getPlatformTableCellClassForKind('numeric-value')} text-base-content`}
+                          >
+                            {bucketValue(host.docker?.containersUsage)}
+                          </TableCell>
+                          <TableCell
+                            class={`${getPlatformTableCellClassForKind('numeric-value')} text-base-content`}
+                          >
+                            {bucketValue(host.docker?.volumesUsage)}
+                          </TableCell>
+                          <TableCell
+                            class={`${getPlatformTableCellClassForKind('numeric-value')} text-base-content`}
+                          >
+                            {bucketValue(host.docker?.buildCacheUsage)}
+                          </TableCell>
+                        </TableRow>
+                        <Show when={isExpanded()}>
+                          <InlineDetailTableRow
+                            cellId={detailRowId()}
+                            colspan={5}
+                            data-inline-docker-storage-detail-for={host.id}
+                          >
+                            <StorageUsageDetail host={host} onClose={() => drawer.close(host)} />
+                          </InlineDetailTableRow>
+                        </Show>
+                      </>
+                    );
+                  }}
+                </PlatformWindowedRows>
+              </>
+            }
+          />
+        </Show>
+      </div>
+    </Show>
+  );
+};
+
+export default DockerStorageUsageTable;

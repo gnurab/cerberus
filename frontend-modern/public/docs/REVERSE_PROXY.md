@@ -1,0 +1,193 @@
+> **Hinweis / Note:** Diese Hilfeseite stammt aus Pulse 6.10.0, auf dem Cerberus basiert. Befehle, Image-Namen und Links können sich noch auf das Original beziehen. — This help page comes from upstream Pulse 6.10.0; commands, image names and links may still refer to the original.
+
+# 🔄 Reverse Proxy Setup
+
+Cerberus uses WebSockets for real-time updates. Your proxy **MUST** support WebSockets.
+
+## Before configuring the proxy
+
+Use HTTPS at the public proxy and keep Cerberus's backend private. The examples
+below are configuration fragments, not complete TLS or authentication setups.
+Keep Cerberus authentication enabled; TLS termination does not authenticate users.
+For identity supplied by an IdP/proxy, follow the separate
+[proxy authentication guide](PROXY_AUTH.md), including its Header Trust Boundary.
+
+A same-origin reverse proxy needs no CORS exception. Keep the UI and API on the
+same public origin rather than adding `*` to repair a login or routing error.
+For a separate trusted browser app, follow the
+[exact-origin CORS checks](TROUBLESHOOTING.md#cors-errors).
+
+**Forwarded HTTPS headers are trusted only from a configured immediate peer.**
+Set `PULSE_TRUSTED_PROXY_CIDRS` in Cerberus's deployment configuration to the proxy
+address **as seen by Cerberus**, not the browser's address or the public hostname.
+For a proxy on the same host connecting to `127.0.0.1:7655`, use:
+
+```dotenv
+PULSE_TRUSTED_PROXY_CIDRS=127.0.0.1/32
+```
+
+Use `::1/128` instead if that connection actually uses IPv6 loopback. A Docker
+proxy normally reaches Cerberus from its private container/network address, not
+loopback; trust only that proxy's fixed address or a narrowly isolated proxy
+network. Do not trust a whole LAN or all Docker networks to make a warning go
+away. Wildcard ranges `0.0.0.0/0` and `::/0` are rejected at startup.
+
+At the public edge, replace client-supplied forwarded scheme, host and client-IP
+headers with values established by the proxy; do not append an untrusted value.
+Cerberus takes the client address from the right-most `X-Forwarded-For` entry
+that is not a trusted proxy, so entries a client sent itself are ignored. With
+multiple proxy hops (for example a CDN in front of your proxy), either have the
+final proxy replace `X-Forwarded-For` with the real client address it
+established from the upstream hop, or add each upstream hop's address range to
+`PULSE_TRUSTED_PROXY_CIDRS`. Otherwise Cerberus sees every user as the upstream
+hop, so they share one login lockout and rate limit.
+`PULSE_TRUSTED_NETWORKS` is not a
+substitute for proxy trust, and proxy trust is not an authentication bypass.
+
+Direct loopback trust requires a loopback peer, no reverse-proxy forwarding
+headers (`X-Forwarded-For`, `Forwarded`, `X-Real-IP`, `X-Forwarded-Host`,
+`X-Forwarded-Proto`, `Via` and similar headers), a local `Host` (`localhost`,
+`*.localhost` or a loopback IP) and a same-origin or non-browser request.
+A proxy on the same host that sends Cerberus a `localhost` or loopback `Host`
+must also send `X-Forwarded-For` (all the configs below do). With no forwarding
+headers at all, Cerberus cannot tell the proxy's requests from a local user's.
+See [configuration overrides](CONFIGURATION.md#common-overrides-environment-variables).
+
+If a reverse proxy attaches `Authorization: Basic`, `X-API-Token` or
+`Authorization: Bearer` headers on forwarded requests, Cerberus rejects cross-site
+browser writes under `/api/` with **403 `CSRF origin validation failed`** unless
+the browser origin has a matching CORS grant. For Basic credentials, only an
+exact listed origin in `ALLOWED_ORIGINS` is accepted (`*` does not grant
+credentialed browser writes). For API tokens, an exact listed origin or `*`
+admits the write. Never strip `Origin`, `Referer` or `Sec-Fetch-Site` headers in
+a proxy that injects credentials for all users, because that removes cross-site
+write protection. Non-browser API clients using Basic authentication do not
+receive browser session cookies, so script calls do not consume browser session
+slots.
+
+## ⚡ Quick Configs
+
+### Nginx
+
+Inside your HTTPS `server` block, for a single public-edge proxy:
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:7655;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Host $host;
+    proxy_set_header X-Forwarded-Port $server_port;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Scheme "";
+    proxy_set_header Forwarded "";
+
+    # Critical for WebSockets
+    proxy_read_timeout 86400; # 24h
+}
+```
+
+### Caddy
+
+Caddy handles the WebSocket upgrade and sets forwarded client-IP, host and
+scheme headers automatically. The removals below discard other client-supplied
+forwarding metadata. Cerberus still needs the matching trusted-peer setting above:
+
+```caddy
+pulse.example.com {
+    reverse_proxy 127.0.0.1:7655 {
+        header_up -Forwarded
+        header_up -X-Forwarded-Scheme
+        header_up -X-Forwarded-Port
+    }
+}
+```
+
+### Traefik (Docker Compose)
+
+These labels assume an existing HTTPS entrypoint named `websecure` and a
+configured certificate. Keep Cerberus on the private proxy network; do not publish
+its backend port publicly. Apply trusted-peer configuration to Cerberus separately.
+Keep Traefik's `forwardedHeaders.insecure` disabled; upstream forwarded headers
+need their own narrow trusted-IP configuration, not blanket client trust.
+
+```yaml
+labels:
+  - "traefik.enable=true"
+  - "traefik.http.routers.pulse.rule=Host(`pulse.example.com`)"
+  - "traefik.http.routers.pulse.entrypoints=websecure"
+  - "traefik.http.routers.pulse.tls=true"
+  - "traefik.http.routers.pulse.service=pulse"
+  - "traefik.http.services.pulse.loadbalancer.server.port=7655"
+```
+
+### Apache
+
+Inside a TLS-enabled virtual host, with the required proxy, rewrite and headers
+modules enabled:
+
+```apache
+ProxyPreserveHost On
+ProxyAddHeaders On
+RequestHeader unset X-Forwarded-For
+RequestHeader unset X-Forwarded-Host
+RequestHeader unset X-Forwarded-Port
+RequestHeader unset X-Real-IP
+RequestHeader set X-Forwarded-Proto "https"
+RequestHeader unset X-Forwarded-Scheme
+RequestHeader unset Forwarded
+RewriteEngine On
+RewriteCond %{HTTP:Upgrade} websocket [NC]
+RewriteCond %{HTTP:Connection} upgrade [NC]
+RewriteRule ^/?(.*) "ws://127.0.0.1:7655/$1" [P,L]
+
+ProxyPass / http://127.0.0.1:7655/
+ProxyPassReverse / http://127.0.0.1:7655/
+```
+
+---
+
+## ⚠️ Common Issues
+
+### "HTTPS: HTTP only" in Security Posture
+
+If your reverse proxy terminates SSL but the **Security Posture** card under **Settings → Security → Security Overview** (`/settings/security-overview`) shows **HTTPS** as **HTTP only**:
+
+Cerberus's secure-cookie and request-origin logic recognises direct TLS, or
+`X-Forwarded-Proto: https` from an immediate peer in
+`PULSE_TRUSTED_PROXY_CIDRS`; a header from any other peer is ignored for those
+decisions, even when the browser used HTTPS. Adding the header alone is not sufficient.
+The Security Posture HTTPS
+indicator is different: it is true when the request has direct TLS or any
+`X-Forwarded-Proto: https` header, whatever the peer. A passing indicator
+therefore does not prove that proxy trust is configured correctly, and
+"HTTP only" means neither TLS nor that header reached Cerberus.
+
+Check the proxy's actual backend connection address and the effective Cerberus
+setting first, then check that the TLS proxy sends exactly `https`. For Nginx,
+keep `proxy_set_header X-Forwarded-Proto $scheme` inside the HTTPS server's
+location; do not label a plain-HTTP request as HTTPS. Caddy normally needs no
+header override. Any Caddy `header_up` override belongs **inside** its
+`reverse_proxy` block, not directly in the site block.
+
+After applying configuration through your normal deployment path, sign in
+through the real HTTPS URL and recheck Security Posture and live dashboard
+updates. If using SSO, check its redirect/callback on that same URL. A successful
+`/api/health` request alone does not verify authentication, WebSockets or proxy
+trust. Do not disable authentication, certificate verification or origin checks,
+or expose the backend, to test this. Share only redacted configuration and
+HTTP/error status, not cookies, proxy secrets or a full network export.
+
+### Other Issues
+
+- **"Connection lost" (Workloads), "Disconnected", "Reconnecting...", "Sync reconnecting", "Backend healthy", "Waiting for data", "Updates stalled" or a stuck "Connecting to Cerberus" screen:** separate the WebSocket upgrade from state delivery. If an already-observed upgrade failed through this proxy, check its `Upgrade` and `Connection` forwarding. An HTTP 101 or welcome message without subsequent state is a different failure, and changing those headers is not an established remedy. **Waiting for data** means the WebSocket connected before the first dashboard snapshot arrived, and on standalone servers an amber **Updates stalled** badge means `GET /api/health` reported `websocketStateStalled: true` (`Backend is reachable, but live dashboard state updates are stalled.`). Neither is fixed by changing proxy headers. Use the [stalled-dashboard guidance](TROUBLESHOOTING.md#health-is-green-but-the-dashboard-is-stalled), even if `/api/health` returns 200. Keep authentication, TLS and origin checks enabled, and do not expose the backend to test a bypass.
+- **502 Bad Gateway**: Check Cerberus's actual listener and the proxy's upstream address, port and network reachability; this does not by itself prove Cerberus is stopped. Container `localhost` refers to that container, not another service.
+- **403 CSRF origin validation failed**: Cerberus blocked a browser write whose origin did not match its expected scheme, host and port, or arrived cross-site through a proxy attaching proxy-auth, Basic or API-token credentials. Check that the proxy preserves the public `Host` header, sends `X-Forwarded-Proto: https` on TLS routes and is listed in `PULSE_TRUSTED_PROXY_CIDRS`. Do not strip browser origin headers in a credential-injecting proxy.
+- **CORS Errors**: Do not add CORS headers in the proxy. Cerberus handles them. Set **Settings → System → Network → CORS Allowed Origins** (`/settings/system-network`) or use `ALLOWED_ORIGINS` if needed.
+- **OIDC redirects fail**: [Check the saved callback address](OIDC.md#check-the-callback-address)
+  against the identity provider's registration before changing proxy headers.
+- **Wrong client IPs**: Check the immediate peer and header replacement above. Do not broaden proxy trust or change authentication to repair attribution.

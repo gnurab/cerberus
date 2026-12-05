@@ -1,0 +1,299 @@
+> **Hinweis / Note:** Diese Hilfeseite stammt aus Pulse 6.10.0, auf dem Cerberus basiert. Befehle, Image-Namen und Links können sich noch auf das Original beziehen. — This help page comes from upstream Pulse 6.10.0; commands, image names and links may still refer to the original.
+
+# Cerberus Plans and Entitlements (Community / Pro / Cloud / MSP)
+
+This document explains Cerberus's current plans, self-hosted commercial model, and
+how those plans map to runtime feature gates.
+
+## Pulse Mobile and Retired Relay Subscriptions
+
+Pulse Mobile and Relay retire on **31 March 2027**. Existing paired phones keep
+working until then. Relay is no longer sold; existing Relay subscribers receive
+Pro features at their current price for as long as their subscription continues.
+Those Pro features do not end with the app's retirement.
+
+Relay connects the app, not the web UI. To reach Cerberus away from home, use your
+own VPN or tunnel. For alerts on your phone afterwards, add an ntfy, Gotify or
+Pushover destination under **Alerts** and open Cerberus in your phone's browser.
+See [Relay / Pulse Mobile](RELAY.md) for existing pairing and security details.
+
+## Plan Mapping (User-Facing -> Code Tiers)
+
+Cerberus uses capability keys (for example, `ai_autofix`) to gate features at runtime. Those capabilities are bundled into internal tiers in `pkg/licensing/features.go`.
+
+User-facing plans map to internal tiers as follows:
+- **Community**: `free`
+- **Retired Relay**: `relay` remains a compatibility tier, not a plan to buy. Continuing Relay subscriptions receive Pro entitlements.
+- **Pro**: `pro`, `pro_annual`, `lifetime`
+- **Cloud**: `cloud` for hosted Pro-level instances, with `enterprise` for internal multi-organization add-ons
+- **MSP**: signed provider MSP license using `msp_*` plan versions (Solo 3, Starter 5, Growth 15, or Scale 40 client workspaces). Provider-hosted MSP leases include `white_label` report branding, and Scale is the largest MSP plan today.
+
+Notes:
+- `lifetime` keeps the same runtime feature set as Pro, and lifetime plus grandfathered recurring legacy entitlements are not metered by self-hosted monitoring or child-resource volume under the current v6 policy. Other migrated legacy paid installs can still carry cohort continuity metadata for support and audit, but self-hosted monitoring volume is no longer the paid gate.
+- `pro_plus` remains a legacy compatibility tier for existing holders. It is not a current public self-hosted plan because monitored-system volume is no longer the paid boundary.
+- Items marked **Enterprise*** require an Enterprise/custom entitlement rather than the base hosted or MSP tier.
+- If you are self-hosting, you can use capability keys and `GET /api/license/features` to discover exactly what is active in your instance.
+- Ordinary self-hosted Cerberus stays free-first. MSP and Enterprise paths are explicit commercial paths and should not appear in normal self-hosted monitoring flows.
+
+## Self-Hosted Commercial Model
+
+Cerberus does not monetize self-hosted users on monitored-system volume. The counted
+unit remains a monitored system for product understanding, migrations, and
+inventory truth, but self-hosted core monitoring is not the paid gate.
+
+Self-hosted pricing is:
+
+| Plan | Price | Core monitoring | Metric history | Purpose |
+|---|---:|---|---:|---|
+| Community | Free | Included | 90 days | Full self-hosted monitoring for normal homelab use |
+| Pro | $79/yr or $8.99/mo | Included | 90 days | AI operations and advanced admin features |
+
+Metric history is free on every plan: charts go back as far as storage
+retention keeps (90 days by default). Continuing Relay subscribers receive Pro
+features at their existing price.
+
+Counted examples:
+- Proxmox PVE node
+- PBS or PMG server
+- Standalone Linux, Windows, or macOS host
+- Docker host
+- TrueNAS or Unraid system
+- Kubernetes cluster
+
+Not counted separately:
+- VMs
+- containers
+- pods
+- disks
+- pools
+- datastores
+- backup jobs
+- other child resources under a counted top-level system
+
+Runtime rules:
+- API-backed monitoring and agent-backed monitoring use the same counted-system
+  model. Self-hosted public plans include core monitoring without a
+  monitored-system volume gate; finite
+  capacity policies apply only where a hosted, enterprise, or explicit
+  compatibility policy says so.
+- If the same system is seen through both paths, it counts once.
+- Deduplication follows canonical unified-resource identity rather than transport-specific state.
+
+Migration policy:
+- Legacy recurring Pulse Pro subscriptions already active before the public v6 pricing cutover keep their grandfathered recurring price until cancellation. Self-hosted monitoring and child-resource volume are not metered under the current v6 policy.
+- Existing lifetime license holders remain valid, with self-hosted monitoring and child-resource volume not metered under the current v6 policy.
+- Supported legacy paid v5 migrations outside that recurring grandfathered path can still exchange into the v6 activation model without losing self-hosted monitoring access. Migration metadata can preserve the original cohort for support and audit, but monitored-system volume is no longer the paid gate.
+
+### Paid Customer Continuity Matrix
+
+| Customer cohort | What happens in v6 | Pricing and capacity outcome |
+|---|---|---|
+| Legacy recurring subscriber from a v5 or earlier Pulse Pro monthly/annual plan, already active before the public v6 pricing cutover | The install can migrate into the v6 activation model without forcing a repurchase. | The existing recurring price stays in place while the subscription remains continuously active; self-hosted monitoring and child-resource volume are not metered under the current v6 policy. |
+| Existing lifetime license holder | The license remains valid through the v6 licensing transition. | Lifetime remains permanently valid; self-hosted monitoring and child-resource volume are not metered under the current v6 policy. |
+| Existing Relay subscriber | The continuing subscription receives Pro entitlements without a new purchase. | The existing price stays in place for as long as the subscription continues. Pro features continue after Pulse Mobile and Relay retire on 31 March 2027. |
+| Legacy paid v5 license migrated into v6 outside the recurring grandfathered path | The install can still exchange into the v6 activation model without forcing a repurchase. Migration records can still preserve the original cohort for support and audit. | Self-hosted monitoring stays available; monitored-system volume is no longer sold as a paid gate on current v6 self-hosted plans. |
+| Former recurring subscriber who already canceled or later lapses/cancels | A later return is treated as a new paid purchase, not as a grandfathered renewal. | The old grandfathered price does not resume automatically; current public v6 pricing applies for paid features while self-hosted monitoring remains included without a monitored-system volume gate. |
+| New self-hosted v6 purchase | Community monitoring is free; Pro is the current paid self-hosted plan. | Core monitoring is included by default; paid value comes from AI and advanced admin features. Relay is no longer sold. |
+
+Support rule:
+- If any self-hosted v6 install shows a finite monitored-system, guest, or child-resource volume limit after activation or migration, treat it as a bug rather than as intended policy.
+
+## V6 Product Classification
+
+Cerberus keeps some entitlement keys for compatibility, but not every Pro
+capability key is a primary v6 product pillar.
+
+### Build On In v6
+
+These are the current self-hosted Pro pillars that Cerberus should keep
+investing in, surfacing, and marketing:
+- Patrol investigates issues.
+- Patrol handles safe fixes through approval-backed execution and Patrol mode.
+- Included team/admin extras: RBAC, audit logging, reporting, and agent
+  profiles. SSO is included with Community and higher tiers.
+
+### Compatibility-Only In v6
+
+These remain valid runtime gates for backwards compatibility, but should not
+be elevated into headline Pro marketing or generic upgrade prompts:
+- `FeatureKubernetesAI` / `kubernetes_ai`
+  - Keeps the legacy `/api/ai/kubernetes/analyze` route gate intact.
+  - Do not present it as a primary Pulse Pro pillar on current v6 surfaces.
+
+### Legacy / Retired Claims
+
+These should not appear as current v6 Pro promises unless they are rebuilt
+into first-class product surfaces:
+- `incident memory` as a standalone feature name
+- `scheduled automated fixes`
+- `execution audit trail`
+
+## Paid Feature Proof Map
+
+Use this map before adding or changing public Pulse Pro copy. A feature is safe to sell only
+when the claim has a runtime gate, presentation copy, and at least one regression proof. The
+automated proof bundle also checks that ordinary self-hosted sessions stay free-first and do not
+surface upgrade prompts unless the user deliberately enters a commercial path.
+
+| Claim | Runtime source | Regression proof |
+|---|---|---|
+| Self-hosted monitoring is not sold by monitored-system or child-resource volume. | `pkg/licensing/features.go` and `pkg/licensing/entitlement_payload.go` normalize self-hosted limits to the current no-volume-gate policy. | `pkg/licensing/grant_claims_contract_test.go`, `pkg/licensing/activation_types_test.go`, and `internal/api/licensing_handlers_auto_migrate_test.go` prove self-hosted paid/legacy continuity does not surface finite monitored-system allowances. |
+| Existing Pulse Mobile pairing and push continue until 31 March 2027; Relay does not provide remote access to the web UI. | `pkg/licensing/features.go` retains `relay`, `mobile_app`, and `push_notifications` for compatible paid payloads; relay onboarding/settings routes remain license-gated. These keys do not make Relay a plan to buy. | `pkg/licensing/features_test.go`, `pkg/licensing/entitlement_payload_test.go`, `internal/api/relay_sso_license_gating_test.go`, and `frontend-modern/src/components/Settings/__tests__/RelaySettingsPanel.runtime.test.tsx`. |
+| Pro includes Patrol issue investigation and verified fix actions. | `internal/api/ai_handlers.go` gates alert-triggered analysis behind `ai_alerts` and fix/autonomy behavior behind `ai_autofix`; `internal/ai/service.go` enforces the same capabilities in service-level paths. | `pkg/licensing/features_test.go`, `internal/api/router_routes_ai_execute_stream_test.go`, `internal/api/ai_intelligence_handlers_remediation_more_test.go`, and `frontend-modern/src/pages/__tests__/AIIntelligence.test.tsx`. |
+| Metric history is free on every plan. | `pkg/licensing/features.go` includes `long_term_metrics` in Community; `internal/api/router.go` (`handleMetricsHistory`) and `internal/api/availability_history_handlers.go` serve every supported range without a plan check; storage retention alone decides how far back data goes. | `pkg/licensing/upgrade_retirement_test.go`, `internal/api/router_version_tenant_metrics_test.go` (`TestHandleMetricsHistory_EveryPlanServesEveryRange`), and `frontend-modern/src/components/shared/__tests__/useHistoryChartState.test.tsx`. |
+| Pro includes business/admin extras: RBAC, audit logging, reporting, agent profiles, and remote external probes. | Router and settings gates use `rbac`, `audit_logging`, `advanced_reporting`, `agent_profiles`, and `external_probe`. Audit capture is SQLite-backed in `pkg/server/server.go` and `pkg/audit/sqlite_factory.go`, while query/export remains license-gated. | `internal/api/security_regression_test.go`, `internal/api/rbac_lifecycle_test.go`, `pkg/reporting/catalog_test.go`, `pkg/licensing/upgrade_test.go`, `internal/api/contract_test.go`, and `frontend-modern/src/components/Settings/__tests__/settingsNavigation.integration.test.tsx`. |
+
+## Feature Matrix
+
+Legend:
+- Included: `Y` / `N`
+- `Y*`: Enterprise/custom only (`enterprise` tier or explicit entitlement)
+
+This matrix reflects the entitlement keys enforced in code plus the runtime
+history and limit semantics exposed through entitlements. **Relay (legacy)**
+describes old `relay` payloads, not a current purchase or continuing subscriber's
+plan. Continuing Relay subscribers receive the **Pro** column; the compatibility
+keys and old 14-day limit remain in code without changing that policy.
+
+| Constant | Capability Key | Display Name | Community | Relay (legacy) | Pro | Cloud | Primary Gating Mechanism / Notes |
+|---|---|---|:---:|:---:|:---:|:---:|---|
+| `FeatureAIPatrol` | `ai_patrol` | Cerberus Patrol (Background Health Checks) | Y | Y | Y | Y | Patrol itself is available on Community with your own provider or local model. Higher-autonomy outcomes and fix execution are separately gated. |
+| `FeatureRelay` | `relay` | Pulse Relay (Mobile Connection) | N | Y | Y | Y | API route gating via `RequireLicenseFeature(..., relay, ...)` for relay settings and onboarding endpoints. |
+| `FeatureAIAlerts` | `ai_alerts` | Patrol Investigates Issues and Explains the Root Cause | N | N | Y | Y | API route gating via `RequireLicenseFeature(..., ai_alerts, ...)`. |
+| `FeatureAIAutoFix` | `ai_autofix` | Patrol Applies Safe Fixes and Verifies the Result | N | N | Y | Y | Required for governed fix execution and automatic Patrol actions. |
+| `FeatureKubernetesAI` | `kubernetes_ai` | Kubernetes AI Analysis (Compatibility) | N | N | Y | Y | Legacy compatibility gate for `/api/ai/kubernetes/analyze`; not a primary marketed v6 Pro plan pillar. |
+| `FeatureAgentProfiles` | `agent_profiles` | Centralized Agent Profiles | N | N | Y | Y | API route gating via `RequireLicenseFeature(..., agent_profiles, ...)`. |
+| `FeatureUpdateAlerts` | `update_alerts` | Update Alerts (Container/Package Updates) | Y | Y | Y | Y | Included in Community tier per `TierFeatures[TierFree]`. |
+| `FeatureSSO` | `sso` | Core SSO (OIDC/SAML) | Y | Y | Y | Y | OIDC and SAML SSO, including group mapping to built-in roles, are included in Community tier. |
+| `FeatureAdvancedSSO` | `advanced_sso` | Multi-Provider SSO | Y | Y | Y | Y | Compatibility capability key; retained for existing entitlement payloads and included in Community to avoid an SSO tax. |
+| `FeatureRBAC` | `rbac` | Role-Based Access Control (RBAC) | N | N | Y | Y | Custom-role and manual user-assignment administration is gated via `RequireLicenseFeature(..., rbac, ...)`. |
+| `FeatureAuditLogging` | `audit_logging` | Audit Logging | N | N | Y | Y | API route gating for audit query, verify, and export endpoints. |
+| `FeatureAdvancedReporting` | `advanced_reporting` | PDF/CSV Reporting | N | N | Y | Y | API route gating via `RequireLicenseFeature(..., advanced_reporting, ...)`. |
+| `FeatureExternalProbe` | `external_probe` | External Probes | N | N | Y | Y | Remote availability-check observation locations on connected agents. Local server checks remain included in Community. |
+| `FeatureLongTermMetrics` | `long_term_metrics` | Metric History | Y | Y | Y | Y | Compatibility key. Metric history is not plan-limited; storage retention settings decide how far back it goes. |
+| `FeatureMultiUser` | `multi_user` | Multi-User Mode | N | N | N | Y* | Enterprise/custom only. |
+| `FeatureMultiTenant` | `multi_tenant` | Multi-Tenant Mode | N | N | N | Y* | Requires both `PULSE_MULTI_TENANT_ENABLED=true` and the `multi_tenant` capability for non-default orgs. |
+| `FeatureUnlimited` | `unlimited` | Hosted Capacity Policy | N | N | N | Y* | MSP and Enterprise capacity policy marker in `pkg/licensing/features.go`. Not part of `TierCloud` defaults or a self-hosted core monitoring gate. |
+| `FeatureWhiteLabel` | `white_label` | White-Label Report Branding | N | N | N | Y* | Gates custom report branding. Provider defaults and per-client overrides render only when this entitlement is active. |
+
+## Patrol Modes
+
+Patrol mode decides how far Cerberus can go after Patrol finds something that needs attention.
+
+| Mode | Behavior | Plan |
+|---|---|---|
+| **Watch only** | Detect issues only. No investigation or fix execution. | Community / legacy Relay payload |
+| **Ask first** | Investigates findings and proposes fixes. All fixes require approval before execution. | Pro / hosted Cloud |
+| **Safe auto-fix** | Runs approved safe fixes and verifies the outcome. Critical findings require approval by default. | Pro / hosted Cloud |
+| **Autopilot** | Runs eligible policy-approved fixes without approval when explicitly enabled. | Pro / hosted Cloud |
+
+## What You Get (By Plan)
+
+### Community
+- Core self-hosted monitoring included without a monitored-system volume gate.
+- 90-day metric history.
+- Cerberus Patrol with your own provider or local model.
+- Core SSO and update alerts.
+
+### Retired Relay Subscriptions
+- No new purchases.
+- Existing subscribers receive Pro features at their current price for as long as their subscription continues.
+- Existing paired phones and push notifications keep working until 31 March 2027.
+- Relay connects the app, not the web UI.
+
+### Pro
+- Everything in Community, plus:
+- Patrol investigates issues.
+- Patrol handles safe fixes through Patrol mode.
+- Centralized agent profiles.
+- RBAC, audit logging, and advanced reporting.
+- External availability-check probes from connected remote agents (`external_probe`). Local checks on the Cerberus server stay free in Community.
+- Existing Pulse Mobile pairing and push notifications until 31 March 2027.
+
+### Legacy Pro+
+- Existing Pro+ entitlements remain supported for current holders, but Pro+ is no longer presented as a public self-hosted plan because monitored-system volume is no longer the paid boundary.
+
+### Cloud
+- Hosted Cerberus with Pro-level capabilities and hosted lifecycle management.
+- Cloud Enterprise adds internal multi-organization mode and multi-user mode.
+
+### MSP
+- Provider-hosted MSP is backed by a signed MSP licence, with a self-serve 60-day, two-workspace evaluation and self-serve paid plans (Solo, Starter, Growth and Scale) from **Plan** in the provider portal (see [MSP.md](MSP.md)). The provider control plane runs one isolated Cerberus runtime per client workspace.
+- Each client runtime keeps its own data, alerts, webhooks, users, audit history, report settings, and branded PDF reports when `white_label` is granted.
+- Scale, at 40 client workspaces, is the largest MSP plan today. There is no larger MSP plan or Cerberus-hosted MSP service today.
+
+## License Activation and Introspection
+
+Cerberus plan upgrades are activated locally with a license key.
+
+- License key storage: `license.enc` under the Cerberus config directory (encrypted; requires `.encryption.key` to decrypt).
+- Export/import note: license files are not included in exports, so you typically re-activate after migrations.
+- Cerberus v6 prefers v6 activation keys, but it can migrate valid Cerberus v5 Pro or Lifetime JWT-style licenses into the v6 activation model.
+- If a v5 license is already persisted on disk during upgrade and no v6 activation state exists yet, Cerberus will try to auto-exchange it on startup.
+- If you are activating manually in v6, paste the v6 activation key shown on the hosted checkout success page. A backup copy is also sent by email. You can also paste a valid v5 Pro or Lifetime license key and Cerberus will try to exchange it automatically.
+- If activation or migration fails, use the [recovery distinctions below](#activation-succeeds-but-pro-features-are-unavailable) before applying the key again. Self-serve retrieval is for recovering a key, not installing the Pro runtime.
+
+### Activation succeeds but Pro features are unavailable
+
+**An accepted key and an installed Pro runtime are separate requirements.**
+Open **Settings → System → Plans & Billing** (`/settings/pulse-intelligence/billing/plan`, **Plan** tab) on the intended Cerberus instance and organisation.
+Read the current plan, runtime notice and specific error before changing anything:
+
+- **The plan is active, but “Pro runtime missing” or “Pulse Pro runtime required”
+  is shown:** public GitHub archives and the public `rcourtman/pulse` image are
+  Community builds. They can accept a licence, but applying it again does not
+  install the private Pro runtime. On eligible systemd and Proxmox VE LXC
+  installs, this same **Plan** tab shows a **Switch this install to Pulse Pro**
+  card (`GET /api/updates/pro-runtime`, `POST /api/updates/pro-runtime/apply`)
+  with **Switch to Pulse Pro**, which downloads the signed Pro binary, creates a
+  rollback backup, and restarts Cerberus in place while preserving your data and
+  configuration. On eligible Docker installs, the **Switch this container to
+  Pulse Pro** card provides digest-pinned private image commands for your Docker
+  host. When an automatic switch is not offered (for example `older_release`,
+  `prerelease_only`, `source_build`, `unsupported_deployment`, `not_eligible`,
+  or `unavailable`), Cerberus explains why instead of downgrading or installing a
+  preview build on the stable channel. See
+  [Switching from Community to the Pulse Pro Runtime](AUTO_UPDATE.md#switching-from-community-to-the-pulse-pro-runtime).
+  To install or retrieve the private runtime manually, use **Open Pulse Pro
+  downloads**, or open <https://pulserelay.pro/download.html> yourself and enter
+  the existing activation key only in that trusted page. Choose the private
+  image or archive for your deployment, follow
+  [existing-installation preparation](AUTO_UPDATE.md#manual-update-methods), and
+  preserve the configuration, data, keys and service identity. Do not replace
+  an existing private image with the public image or buy another licence to fix
+  this mismatch.
+- **The key is rejected, expired or cannot be verified:** retain the specific
+  message. A key-format error, an unavailable licence service and a build without
+  a validation key need different remedies; none is proof that your purchase is
+  missing. After correcting the named cause, expand **License recovery → Manual
+  key recovery** and use **Apply key** for the intended key correction or
+  supported legacy migration. Do not use **Clear key** as a diagnostic
+  reset, delete licence files or change unrelated authentication settings.
+- **Plan status cannot be loaded:** the read is unavailable, not proof that the
+  licence was removed or the subscription ended. Keep the original error and
+  time rather than repeatedly applying a key, clearing it or starting checkout.
+
+After a deliberate runtime change, check the running edition, loaded plan and
+the particular capability you needed. A successful download, activation banner
+or server restart alone does not establish that the private runtime is running
+or that monitoring recovered. Licence activation does not upgrade installed agents.
+
+Keep activation keys, licence files, account links, session cookies and full
+configuration private. Do not paste them into shell commands, URLs or public
+reports. For a technical report, use the running version, deployment type,
+displayed runtime/plan and locally redacted error; unknown is valid. Use the
+private account/support route for purchase, payment or licence-ownership disputes,
+not a public issue containing account evidence.
+
+### Feature Status API
+
+You can inspect active feature gates and compiled runtime support via:
+- `GET /api/license/features` (authenticated): returns the feature map including keys like `relay`, `ai_alerts`, `ai_autofix`, `agent_profiles`, `external_probe`, and `multi_tenant` so you can conditionally enable paid workflows safely.
+- `GET /api/license/runtime-capabilities` (authenticated): returns the active `capabilities`, `runtime` build identity (`community` or `pro`), and any `blocked_capabilities` that are licensed but require the Pulse Pro runtime binary.
+- `GET /api/updates/pro-runtime` (admin, `settings:read`): reports whether an activated Community install can switch in place or via digest-pinned Docker commands, or returns a typed `reason` when a switch is not offered.
+
+## Deep Dives
+
+- [Cerberus Patrol Deep Dive](PATROL_ARCHITECTURE.md)
+- [Cerberus Assistant Deep Dive](ASSISTANT_ARCHITECTURE.md)
+- [Cerberus Intelligence overview](AI.md)

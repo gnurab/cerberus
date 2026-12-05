@@ -1,0 +1,496 @@
+import { renderHook } from '@solidjs/testing-library';
+import { createSignal } from 'solid-js';
+import { describe, expect, it, vi } from 'vitest';
+
+import type { ThresholdsTableProps } from '@/features/alerts/thresholds/types';
+import type { Resource as TableResource } from '@/features/alerts/thresholds/tableTypes';
+
+import { useThresholdsOverrideMutations } from '../useThresholdsOverrideMutations';
+
+const buildTableProps = (overridesSignal: ReturnType<typeof createSignal<any[]>>) => {
+  const [overrides, setOverrides] = overridesSignal;
+  const [rawOverridesConfig, setRawOverridesConfig] = createSignal<Record<string, any>>({});
+  const [backupDefaults] = createSignal({
+    enabled: false,
+    warningDays: 7,
+    criticalDays: 14,
+  });
+  const [snapshotDefaults] = createSignal({
+    enabled: false,
+    warningDays: 30,
+    criticalDays: 45,
+    warningSizeGiB: 0,
+    criticalSizeGiB: 0,
+  });
+  const setHasUnsavedChanges = vi.fn();
+  const removeAlerts = vi.fn();
+
+  const props = {
+    overrides,
+    setOverrides,
+    rawOverridesConfig,
+    setRawOverridesConfig,
+    backupDefaults,
+    snapshotDefaults,
+    guestDisableConnectivity: () => false,
+    guestPoweredOffSeverity: () => 'warning' as const,
+    dockerDisableConnectivity: () => false,
+    dockerPoweredOffSeverity: () => 'warning' as const,
+    setHasUnsavedChanges,
+    removeAlerts,
+  } as unknown as ThresholdsTableProps;
+
+  return {
+    props,
+    rawOverridesConfig,
+    setHasUnsavedChanges,
+    removeAlerts,
+  };
+};
+
+describe('useThresholdsOverrideMutations', () => {
+  it('owns threshold override save persistence outside the table-state shell', () => {
+    const overrideSignal = createSignal<any[]>([]);
+    const { props, rawOverridesConfig, setHasUnsavedChanges } = buildTableProps(overrideSignal);
+    const [editingThresholds] = createSignal<Record<string, number | undefined>>({ cpu: 95 });
+    const [editingNote] = createSignal('Investigate host pressure');
+    const [bulkEditIds] = createSignal<string[]>([]);
+    const cancelEdit = vi.fn();
+    const guestResource: TableResource = {
+      id: 'cluster-a:node-2:100',
+      name: 'db-01',
+      type: 'guest',
+      resourceType: 'VM',
+      vmid: 100,
+      node: 'node-2',
+      instance: 'cluster-a',
+      defaults: { cpu: 80 },
+      thresholds: { cpu: 80 },
+    };
+
+    const { result } = renderHook(() =>
+      useThresholdsOverrideMutations({
+        props,
+        resources: {
+          nodesWithOverrides: () => [],
+          agentsWithOverrides: () => [],
+          agentDisksWithOverrides: () => [],
+          dockerHostsWithOverrides: () => [],
+          guestsFlat: () => [guestResource],
+          dockerContainersFlat: () => [],
+          pbsServersWithOverrides: () => [],
+          pmgServersWithOverrides: () => [],
+          storageWithOverrides: () => [],
+        },
+        editingThresholds,
+        editingNote,
+        bulkEditIds,
+        cancelEdit,
+      }),
+    );
+
+    result.saveEdit('cluster-a:node-2:100');
+
+    expect(overrideSignal[0]()).toEqual([
+      expect.objectContaining({
+        id: 'guest:cluster-a:100',
+        type: 'guest',
+        note: 'Investigate host pressure',
+        thresholds: { cpu: 95 },
+      }),
+    ]);
+    expect(rawOverridesConfig()).toEqual({
+      'guest:cluster-a:100': {
+        cpu: {
+          clear: 90,
+          trigger: 95,
+        },
+        note: 'Investigate host pressure',
+      },
+    });
+    expect(setHasUnsavedChanges).toHaveBeenCalledWith(true);
+    expect(cancelEdit).toHaveBeenCalledTimes(1);
+  });
+
+  it('saves a machine sensor limit and drops the override when it is switched Off', () => {
+    const overrideSignal = createSignal<any[]>([]);
+    const { props, rawOverridesConfig } = buildTableProps(overrideSignal);
+    const [editingThresholds, setEditingThresholds] = createSignal<
+      Record<string, number | undefined>
+    >({ temperature: 45 });
+    const [editingNote] = createSignal('');
+    const [bulkEditIds] = createSignal<string[]>([]);
+    const cancelEdit = vi.fn();
+    const sensorId = 'agent:host-1/sensor:6170706c65736d632d6973612d303330302f74656d7031';
+    const [sensorRow, setSensorRow] = createSignal<TableResource>({
+      id: sensorId,
+      name: 'TB0T',
+      type: 'agentSensor',
+      resourceType: 'Machine Sensor',
+      node: 'macbook-pve',
+      instance: 'applesmc-isa-0300',
+      defaults: { temperature: 0 },
+      presentationDefaults: true,
+      thresholds: {},
+    });
+
+    const { result } = renderHook(() =>
+      useThresholdsOverrideMutations({
+        props,
+        resources: {
+          nodesWithOverrides: () => [],
+          agentsWithOverrides: () => [],
+          agentDisksWithOverrides: () => [],
+          agentSensorsWithOverrides: () => [sensorRow()],
+          dockerHostsWithOverrides: () => [],
+          guestsFlat: () => [],
+          dockerContainersFlat: () => [],
+          pbsServersWithOverrides: () => [],
+          pmgServersWithOverrides: () => [],
+          storageWithOverrides: () => [],
+        },
+        editingThresholds,
+        editingNote,
+        bulkEditIds,
+        cancelEdit,
+      }),
+    );
+
+    result.saveEdit(sensorId);
+
+    expect(overrideSignal[0]()).toEqual([
+      expect.objectContaining({
+        id: sensorId,
+        type: 'agentSensor',
+        thresholds: { temperature: 45 },
+      }),
+    ]);
+    expect(rawOverridesConfig()).toEqual({
+      [sensorId]: { temperature: { trigger: 45, clear: 40 } },
+    });
+
+    setSensorRow((row) => ({ ...row, hasOverride: true, thresholds: { temperature: 45 } }));
+    setEditingThresholds({ temperature: -1 });
+    result.saveEdit(sensorId);
+
+    expect(overrideSignal[0]()).toEqual([]);
+    expect(rawOverridesConfig()).toEqual({});
+  });
+
+  it('keeps an explicit Off over an Off inherited default on ordinary rows', () => {
+    const overrideSignal = createSignal<any[]>([]);
+    const { props, rawOverridesConfig } = buildTableProps(overrideSignal);
+    const [editingThresholds] = createSignal<Record<string, number | undefined>>({ cpu: -1 });
+    const [editingNote] = createSignal('');
+    const [bulkEditIds] = createSignal<string[]>([]);
+    const machine: TableResource = {
+      id: 'host-1',
+      name: 'pve',
+      type: 'agent',
+      resourceType: 'System',
+      defaults: { cpu: 0 },
+      thresholds: {},
+    };
+
+    const { result } = renderHook(() =>
+      useThresholdsOverrideMutations({
+        props,
+        resources: {
+          nodesWithOverrides: () => [],
+          agentsWithOverrides: () => [machine],
+          agentDisksWithOverrides: () => [],
+          dockerHostsWithOverrides: () => [],
+          guestsFlat: () => [],
+          dockerContainersFlat: () => [],
+          pbsServersWithOverrides: () => [],
+          pmgServersWithOverrides: () => [],
+          storageWithOverrides: () => [],
+        },
+        editingThresholds,
+        editingNote,
+        bulkEditIds,
+        cancelEdit: vi.fn(),
+      }),
+    );
+
+    result.saveEdit('host-1');
+
+    // The default may be switched back on later; the machine's Off must stay.
+    expect(overrideSignal[0]()).toEqual([
+      expect.objectContaining({ id: 'host-1', thresholds: { cpu: -1 } }),
+    ]);
+    expect(Object.keys(rawOverridesConfig())).toEqual(['host-1']);
+  });
+
+  it('bulk-saves guest filesystem thresholds under the stable override identity', () => {
+    const overrideSignal = createSignal<any[]>([]);
+    const { props, rawOverridesConfig } = buildTableProps(overrideSignal);
+    const filesystemResource: TableResource = {
+      id: 'cluster-a:node-2:100-disk-boot-dev-vda1',
+      overrideIdCandidates: [
+        'guest-disk:guest:cluster-a:100/disk:boot-dev-vda1',
+        'guest-disk:cluster-a:node-2:100/disk:boot-dev-vda1',
+      ],
+      overrideStorageId: 'guest-disk:guest:cluster-a:100/disk:boot-dev-vda1',
+      name: '/boot',
+      type: 'guestDisk',
+      resourceType: 'Guest Filesystem',
+      defaults: { disk: 85 },
+      thresholds: {},
+    };
+
+    const { result } = renderHook(() =>
+      useThresholdsOverrideMutations({
+        props,
+        resources: {
+          nodesWithOverrides: () => [],
+          agentsWithOverrides: () => [],
+          agentDisksWithOverrides: () => [],
+          guestDisksWithOverrides: () => [filesystemResource],
+          dockerHostsWithOverrides: () => [],
+          guestsFlat: () => [],
+          dockerContainersFlat: () => [],
+          pbsServersWithOverrides: () => [],
+          pmgServersWithOverrides: () => [],
+          storageWithOverrides: () => [],
+        },
+        editingThresholds: () => ({}),
+        editingNote: () => '',
+        bulkEditIds: () => [filesystemResource.id],
+        cancelEdit: vi.fn(),
+      }),
+    );
+
+    result.handleSaveBulkEdit({ disk: 99 });
+
+    expect(overrideSignal[0]()).toEqual([
+      expect.objectContaining({
+        id: 'guest-disk:guest:cluster-a:100/disk:boot-dev-vda1',
+        thresholds: { disk: 99 },
+        type: 'guestDisk',
+      }),
+    ]);
+    expect(rawOverridesConfig()).toEqual({
+      'guest-disk:guest:cluster-a:100/disk:boot-dev-vda1': {
+        disk: {
+          clear: 94,
+          trigger: 99,
+        },
+      },
+    });
+  });
+
+  it('saveEdit never persists staged backup/snapshot numbers as trigger/clear blocks', () => {
+    const overrideSignal = createSignal<any[]>([]);
+    const { props, rawOverridesConfig } = buildTableProps(overrideSignal);
+    // The card layout used to stage backup/snapshot as numeric metrics; a
+    // {trigger, clear} block under those keys reads back as an all-zero
+    // disabled config on the backend (#1126).
+    const [editingThresholds] = createSignal<Record<string, number | undefined>>({
+      cpu: 95,
+      backup: 11,
+      snapshot: 12,
+    });
+    const guestResource: TableResource = {
+      id: 'cluster-a:node-2:100',
+      name: 'db-01',
+      type: 'guest',
+      resourceType: 'VM',
+      vmid: 100,
+      node: 'node-2',
+      instance: 'cluster-a',
+      defaults: { cpu: 80 },
+      thresholds: { cpu: 80 },
+    };
+
+    const { result } = renderHook(() =>
+      useThresholdsOverrideMutations({
+        props,
+        resources: {
+          nodesWithOverrides: () => [],
+          agentsWithOverrides: () => [],
+          agentDisksWithOverrides: () => [],
+          dockerHostsWithOverrides: () => [],
+          guestsFlat: () => [guestResource],
+          dockerContainersFlat: () => [],
+          pbsServersWithOverrides: () => [],
+          pmgServersWithOverrides: () => [],
+          storageWithOverrides: () => [],
+        },
+        editingThresholds,
+        editingNote: () => '',
+        bulkEditIds: () => [],
+        cancelEdit: vi.fn(),
+      }),
+    );
+
+    result.saveEdit('cluster-a:node-2:100');
+
+    expect(overrideSignal[0]()).toEqual([
+      expect.objectContaining({
+        id: 'guest:cluster-a:100',
+        thresholds: { cpu: 95 },
+      }),
+    ]);
+    expect(rawOverridesConfig()).toEqual({
+      'guest:cluster-a:100': {
+        cpu: {
+          clear: 90,
+          trigger: 95,
+        },
+      },
+    });
+  });
+
+  it('handleSaveBulkEdit ignores backup/snapshot keys in the staged thresholds', () => {
+    const overrideSignal = createSignal<any[]>([]);
+    const { props, rawOverridesConfig } = buildTableProps(overrideSignal);
+    const guestResource: TableResource = {
+      id: 'cluster-a:node-2:100',
+      name: 'db-01',
+      type: 'guest',
+      resourceType: 'VM',
+      vmid: 100,
+      node: 'node-2',
+      instance: 'cluster-a',
+      defaults: { cpu: 80 },
+      thresholds: {},
+    };
+
+    const { result } = renderHook(() =>
+      useThresholdsOverrideMutations({
+        props,
+        resources: {
+          nodesWithOverrides: () => [],
+          agentsWithOverrides: () => [],
+          agentDisksWithOverrides: () => [],
+          dockerHostsWithOverrides: () => [],
+          guestsFlat: () => [],
+          dockerContainersFlat: () => [],
+          pbsServersWithOverrides: () => [],
+          pmgServersWithOverrides: () => [],
+          storageWithOverrides: () => [guestResource],
+        },
+        editingThresholds: () => ({}),
+        editingNote: () => '',
+        bulkEditIds: () => [guestResource.id],
+        cancelEdit: vi.fn(),
+      }),
+    );
+
+    result.handleSaveBulkEdit({ cpu: 90, backup: 11, snapshot: 12 });
+
+    expect(rawOverridesConfig()).toEqual({
+      'guest:cluster-a:100': {
+        cpu: {
+          clear: 85,
+          trigger: 90,
+        },
+      },
+    });
+  });
+
+  it('toggleBackup writes a sparse enabled-only override instead of freezing the globals', () => {
+    const overrideSignal = createSignal<any[]>([]);
+    const { props, rawOverridesConfig } = buildTableProps(overrideSignal);
+    const guestResource: TableResource = {
+      id: 'cluster-a:node-2:100',
+      name: 'db-01',
+      type: 'guest',
+      resourceType: 'VM',
+      vmid: 100,
+      node: 'node-2',
+      instance: 'cluster-a',
+      defaults: { cpu: 80 },
+      thresholds: { cpu: 80 },
+    };
+
+    const { result } = renderHook(() =>
+      useThresholdsOverrideMutations({
+        props,
+        resources: {
+          nodesWithOverrides: () => [],
+          agentsWithOverrides: () => [],
+          agentDisksWithOverrides: () => [],
+          dockerHostsWithOverrides: () => [],
+          guestsFlat: () => [guestResource],
+          dockerContainersFlat: () => [],
+          pbsServersWithOverrides: () => [],
+          pmgServersWithOverrides: () => [],
+          storageWithOverrides: () => [],
+        },
+        editingThresholds: () => ({}),
+        editingNote: () => '',
+        bulkEditIds: () => [],
+        cancelEdit: vi.fn(),
+      }),
+    );
+
+    result.toggleBackup(guestResource.id, true);
+
+    // Zero-valued thresholds inherit the globals at evaluation time. A copy of
+    // the global 7/14 here would freeze those values into the override (#1126).
+    const rawEntries = Object.values(rawOverridesConfig());
+    expect(rawEntries).toHaveLength(1);
+    expect(rawEntries[0].backup).toEqual({
+      enabled: true,
+      warningDays: 0,
+      criticalDays: 0,
+    });
+  });
+
+  it('toggleSnapshot preserves explicit override thresholds while flipping enabled', () => {
+    const overrideSignal = createSignal<any[]>([
+      {
+        id: 'cluster-a:node-2:100',
+        name: 'db-01',
+        type: 'guest',
+        thresholds: {},
+        snapshot: { enabled: false, warningDays: 5, criticalDays: 9 },
+      },
+    ]);
+    const { props, rawOverridesConfig } = buildTableProps(overrideSignal);
+    const guestResource: TableResource = {
+      id: 'cluster-a:node-2:100',
+      name: 'db-01',
+      type: 'guest',
+      resourceType: 'VM',
+      vmid: 100,
+      node: 'node-2',
+      instance: 'cluster-a',
+      defaults: { cpu: 80 },
+      thresholds: { cpu: 80 },
+    };
+
+    const { result } = renderHook(() =>
+      useThresholdsOverrideMutations({
+        props,
+        resources: {
+          nodesWithOverrides: () => [],
+          agentsWithOverrides: () => [],
+          agentDisksWithOverrides: () => [],
+          dockerHostsWithOverrides: () => [],
+          guestsFlat: () => [guestResource],
+          dockerContainersFlat: () => [],
+          pbsServersWithOverrides: () => [],
+          pmgServersWithOverrides: () => [],
+          storageWithOverrides: () => [],
+        },
+        editingThresholds: () => ({}),
+        editingNote: () => '',
+        bulkEditIds: () => [],
+        cancelEdit: vi.fn(),
+      }),
+    );
+
+    result.toggleSnapshot(guestResource.id);
+
+    const rawEntries = Object.values(rawOverridesConfig());
+    expect(rawEntries).toHaveLength(1);
+    expect(rawEntries[0].snapshot).toEqual({
+      enabled: true,
+      warningDays: 5,
+      criticalDays: 9,
+    });
+  });
+});

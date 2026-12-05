@@ -1,0 +1,320 @@
+> **Hinweis / Note:** Diese Hilfeseite stammt aus Pulse 6.10.0, auf dem Cerberus basiert. Befehle, Image-Namen und Links können sich noch auf das Original beziehen. — This help page comes from upstream Pulse 6.10.0; commands, image names and links may still refer to the original.
+
+# See everything on one map
+
+The map draws everything Cerberus monitors on one screen: how traffic gets in,
+what runs, and the storage, backups and hardware underneath. It draws itself
+from what Cerberus already collects. There is nothing to place by hand.
+
+Open it from the **Map** tab on the left of the navigation bar (or the **Map** button at the top left of the header on narrower screens).
+
+## Read the map
+
+| Part | What it shows |
+| --- | --- |
+| **Ways in** | Reverse proxies, VPNs, DNS, and your router, switches and access points |
+| Network pills | Each network, with how many things are on it, link speed and live throughput when active |
+| **By host** frames (default) | Each host with its CPU, RAM, live CPU/memory meters, link speed and version, automatically grouped inside cluster containers and containing its guests, Compose stacks, category sub-groups and inline storage pool usage bars |
+| **By role** boxes | Guests and containers grouped by purpose (**Media**, **Monitoring**, **Security**, and so on), with **Storage**, **Backups** and **Hardware** underneath |
+| **Checks** | Availability checks on websites, services, machines without an agent and other devices |
+
+Switch between **By host** and **By role** in the toolbar at any time. Your layout (**By host** or **By role**), density (**Names** or **Compact**) and **Live traffic** preference are saved automatically in your browser (while **Hide names** and temporary filters always reset on reload). In **By host** view, horizontal cards show each guest's VLAN accent stripe, VM or CT ID, last IPv4 octet, published ports and live rate or route, while host headers surface **BUSY** NIC saturation, **DOWN** link warnings and a clickable platform-aware count (`guests`, `containers`, `pods` or `apps`) to open that host's inspector drawer. Inline storage pool bars surface **REBUILD**, **DEGRADED**, **FAULTED** and error-count badges directly on affected pools. Connectors scale with reported NIC speed (`10G`, `2.5G`, `1G`, `100M`), take a single-network host's network colour or turn amber when saturated, and hover arcs label up to six connections directly on the line. **Save image** exports whichever layout you are viewing, including the link-speed key when speeds are collected.
+
+Each tile has a status dot: healthy, needs attention, critical, not reporting
+or off. When there is more than one network, a coloured mark beside a tile
+matches the dot on its network's pill.
+
+- **Hover or focus** a tile to spotlight it and its connected peers (softly
+  dimming unrelated tiles) and show its details in the **bottom inspector bar**.
+  The inspector bar swaps into the footer legend's exact footprint so the map
+  never shifts or covers neighbouring tiles, host headers or connection arcs.
+  It places high-priority anomalies (`DEGRADED`, ZFS errors, unhealthy disks,
+  link down or busy, and certificate warnings) ahead of telemetry so warnings
+  stay visible on narrower desktop screens, alongside what the tile is, its
+  address, published ports (Docker, Docker Swarm, TrueNAS apps and Kubernetes
+  Services), Docker user-defined networks, what it is connected to, and
+  collected metrics (CPU, memory, uptime, pending updates, last backup age, host
+  temperature, physical disk summary and health, ZFS pool state and rebuild or
+  error warnings, live network throughput, check protocol and HTTP status with
+  latency, TLS certificate warnings, NIC link speed with full-duplex utilization
+  and **Link busy** warnings, link-down count and Proxmox firewall status).
+  Tiles it is connected to are ringed and joined by curved connection arcs with
+  relationship labels and a subtle halo (plus gentle animated flow when
+  **Live traffic** is on).
+- **Hover or focus a network pill** to spotlight every tile on that network in
+  the network's colour and read its subnet or VLAN detail, connected count, live
+  aggregate throughput, max link speed and any link-down warnings in the bottom
+  inspector bar.
+- **Click** a tile to open it.
+- **With a keyboard**, press `/` to jump straight to **Search map**, `+` or
+  `=` to zoom in, `-` to zoom out and `0` to reset zoom (when no drawer or
+  input is focused). Tab reaches the map and the arrow keys move between
+  tiles. Enter opens a tile or a **+N** overflow drawer, Escape clears the
+  active inspector bar readout or closes a touch card or drawer and returns
+  focus, and Tab again leaves the map.
+- **On a touch screen**, the first tap opens a touch card to read the tile and
+  the second opens it.
+
+The map fits the window. A long name is written out, on a wider tile or
+on two lines, wherever that leaves the map nearly as large. Where it would
+not, the name is cut short, and hovering the tile reads it whole. When there
+is too much to name, the map switches to icons alone. **Names** and
+**Compact** let you choose for yourself.
+
+On a phone the map is drawn at full size in one column and the page
+scrolls, so every tile is big enough to tap and every label to read. It
+opens with icons alone. **Names** writes every name out.
+
+## Search, filter, inspect and zoom
+
+Large estates can hold hundreds of guests, containers and networks. The map
+toolbar and drawers let you find any resource without leaving the map:
+
+- **Search map** filters across every monitored resource, including items
+  folded into a **+N** tile or switched-off summary. Matching items appear
+  directly on the map with a count bar above it.
+- **N need attention** beside the title is a filter button. Click it to show
+  only critical and degraded resources, and click it again (or choose **Clear
+  filters**) to return to the full estate.
+- **Estate live traffic pill** appears beside the title whenever combined
+  network throughput across the estate reaches at least 10 KB/s. Click it to
+  open the **Live traffic** drawer and inspect the busiest talkers across
+  every group, sorted by throughput by default (or switch to **Attention**).
+  Click **Filter map** inside that drawer to narrow the whole map to active
+  talkers (showing a removable **Active traffic** chip in the filter bar), and
+  click **Show all** or clear the chip to return to the full estate.
+- **Published & routed (`N exposed`) pill** appears beside the title whenever
+  reverse-proxied hostnames (Traefik, Caddy or Kubernetes Ingress) or published
+  ports (Docker, Swarm, TrueNAS apps or Kubernetes Services) exist on the map.
+  Click it to open the **Published & routed** drawer, filter between **Proxied**
+  and **Published ports**, search hostnames or ports, and jump straight to any
+  service.
+- **Networks summary (`N networks`) pill** appears beside the title whenever
+  two or more networks are detected. Click it to open the **All networks**
+  drawer with proportional throughput bars and one-click **Filter** buttons to
+  isolate any network directly on the map.
+- **Group and network drawers** open when you click a **+N** overflow tile,
+  a box header, or any network pill (including the **+N more** networks
+  pill). Each drawer sorts items needing attention first, lets you switch
+  to sorting by **Traffic** when live throughput is present, lets you search
+  and filter by status, opens any item directly, and lets you filter the whole
+  map to one network.
+- **Zoom and pan** controls (`-`, percentage reset, `+`, or Ctrl/Cmd with the
+  scroll wheel) zoom into dense maps up to 400%. While zoomed in, drag the
+  map to pan around and click **Fit** (or the zoom percentage) to reset.
+
+## Live traffic and network details
+
+Cerberus surfaces real network telemetry it already collects across your estate:
+
+- **Live traffic** in the toolbar is on by default. When enabled, active tiles
+  and network pills carrying at least 10 KB/s get a subtle accent highlight, a
+  2px proportional bottom traffic bar, and a live throughput readout. Active
+  connectors scale their flow speed smoothly with real throughput (with a soft
+  glow above 5 MB/s), spiking services pulse gently so bursts stand out without
+  hovering, and hover connection arcs carry a subtle animated flow overlay.
+  Click **Live traffic** to turn highlights and motion off at any time.
+- **Elevated load cues and proportional storage bars** stay quiet when
+  resources are calm and add a thin top heat strip only when a host or workload
+  crosses 75% CPU or memory (or 75 °C on a host, turning red at 90% or 85 °C).
+  Inline storage pool bars scale their track width smoothly by total capacity so
+  multi-terabyte arrays read as larger than small boot volumes while keeping
+  usage percentages clear.
+- **Estate live traffic summary and Top Talkers** aggregate throughput across
+  workloads and standalone hosts without double-counting Proxmox hosts
+  alongside their guests. Click the speed pill beside the title to open the
+  **Live traffic** drawer, jump straight to the busiest resources, or click
+  **Filter map** to isolate active talkers directly on the map.
+- **Network throughput** appears on active tiles (in **Names** mode, while
+  preserving stated connection captions such as `via` a container, a Traefik
+  or Caddy hostname, or a Kubernetes Ingress hostname), on active network
+  pills and their inspector-bar readouts, in tile inspector readouts and touch
+  cards (`Net ↓ ... ↑ ...`), and on rows and network summaries in the
+  slide-over drawer. Inside group and network drawers, switch the sort toggle
+  from **Attention** to **Traffic** to bring the busiest talkers to the top.
+- **Published ports and Kubernetes Ingress routes** appear in the inspector bar,
+  touch cards and drawer rows (`Published ...`) for Docker containers, Docker
+  Swarm services, TrueNAS apps and Kubernetes `NodePort` or `LoadBalancer`
+  Services (matched strictly by pod label selectors in the same cluster and
+  namespace, without exposing external IPs). Kubernetes Ingresses linked to a
+  pod's matching Service surface their hostnames directly under the pod tile and
+  on hover (`Ingress: ...`). Enabling **Hide names** strips Ingress hostnames
+  while keeping numeric ports.
+- **Docker user-defined networks** appear in the inspector bar, touch cards and
+  drawer rows (`Docker net: ...`), omitting default Docker bridges such as
+  `bridge` and `host`. Enabling **Hide names** strips user-defined Docker
+  network names from both the page and saved images.
+- **Check protocol, HTTP status, latency and TLS certificate warnings** appear
+  on monitored router, switch and access point tiles in **Ways in**, in the
+  inspector bar and touch cards (such as `HTTPS 200 · 14 ms`), and in drawer
+  rows. Expiring, expired, invalid or untrusted certificates also surface as
+  warning or danger badges in drawer rows.
+- **NIC link speed, full-duplex utilization and link-down warnings** appear in
+  the inspector bar, touch cards, drawer rows and network summaries (for
+  example `10G link`, `1G link (88%)`, a **Link busy** warning when peak rx or
+  tx throughput reaches at least 80% of link speed, and a **Link down**
+  warning badge when an online host has a down interface). Sub-1% utilization
+  is omitted so idle links stay uncluttered.
+- **Proxmox NIC firewall flag** appears as **NIC firewall flag** in the
+  inspector bar and touch cards and as a **NIC firewall** badge in drawer rows
+  when a Proxmox guest interface has its firewall flag enabled (it does not
+  claim active firewall rules).
+
+Live traffic motion only appears where Cerberus actually collects traffic. Idle
+resources, unmonitored hops, and the Internet connector never display
+fabricated motion. If your operating system requests reduced motion, connector
+and connection-arc animations stop automatically while static traffic
+highlights and arcs remain visible.
+
+## How Cerberus recognises an app
+
+Cerberus knows more than 150 self-hosted apps, such as Jellyfin, Home Assistant
+and Traefik, from a container's image or a guest's name. A recognised app
+gets its logo and goes in the box for what it does.
+
+Anything else shows its initials and goes in **Other**. A Proxmox tag such as
+`media`, `monitoring`, `database`, `security` or `dev` puts a guest in that
+box without renaming it.
+
+## Add your router, switch or access point
+
+Cerberus cannot see network gear by itself. An
+[availability check](AVAILABILITY.md) puts it on the map, and the check's
+**Target type** says what it is.
+
+**Your router.** A gateway nothing monitors is drawn as a dashed tile that
+says "not monitored". Click it. The check form opens as a router with the
+address filled in. Save it, and you are back on the map with the tile as your
+router and a live status.
+
+**Anything else.** Add a check in **Settings → Monitoring → Availability
+checks** and choose its type:
+
+| Target type | Where the map draws it |
+| --- | --- |
+| Router or firewall, Switch, Access point | In **Ways in**, as that device |
+| Website or service, Machine or server, Other device | In **Checks** |
+
+The type decides, not the name. When a check's name says what it is ("Core
+switch"), or its address is exactly a monitored machine's default gateway,
+the form offers the matching type. Nothing changes until you choose it. To
+move a check on the map, change its type.
+
+Click a check's tile to open that check.
+
+## Connections
+
+The map draws no permanent lines between tiles. Connections are written under
+tiles and drawn as curved arcs with ringed endpoints on hover or keyboard
+focus (up to 16 arcs at once so dense hosts stay readable, while all linked
+targets remain ringed):
+
+- a container that uses another container's network, such as a download
+  client behind a VPN container, reads "via" that container, and they are
+  drawn side by side in the box most of them belong in,
+- a container routed by Traefik or Caddy Docker Proxy (`caddy` labels) shows
+  the hostname it answers on and links to its proxy container,
+- a Kubernetes pod exposed by a matching Service and Ingress shows its Ingress
+  hostname under the tile and lists the route on hover,
+- an availability check linked to a monitored resource connects to that
+  resource on hover and names the check and latency on the resource's card,
+- a machine's default gateway (including an unmonitored dashed gateway tile)
+  and DNS server name the machines that use them and arc to those machines on
+  hover,
+- a machine's hover counts what it runs by kind, such as "Media 5 ·
+  Monitoring 4", and rings every one of them and its storage,
+- a backup target names the hosts it is set up on, and each host names the
+  targets it backs up to,
+- a guest is joined to the pool its data is on, and to the pool a share or
+  folder it mounts is on, such as a media server that mounts a NAS array,
+- Docker containers sharing a named volume, a non-system host bind mount, a
+  host storage pool path, or a Compose stack / private network database or
+  broker are joined on hover,
+- Linux hosts running the Cerberus agent passively match established internal
+  TCP peers from `/proc/net/tcp` and `/proc/net/tcp6` against other monitored
+  Cerberus resources only (public internet and loopback addresses are discarded
+  on the host before sending),
+- host GPU telemetry and Docker/Proxmox hardware accelerators (`GPU`, `iGPU`,
+  `TPU`, `NPU`, `PCIe`) appear automatically as badges on hosts and workloads.
+
+Gateways, DNS servers, passive internal peer links and shared container
+networks come from the Cerberus agent, so keep agents on the same release as the
+server.
+
+A mount has no name that says where it comes from, so Cerberus matches it by
+size: it is joined to a pool only when they are the same size and as full,
+to within a twentieth of a percent, and only one pool fits. Two copies of
+the same data on identical disks look the same to it. When guests mount the
+same filesystem and no pool Cerberus monitors holds it, each says which others
+share it. A backup target found the same way on a monitored pool says it
+is stored there.
+
+## Share a picture
+
+**Save image** downloads the map as a picture. Turn on **Hide names** first
+to replace every name, address and network name with a stand-in such as
+"Proxmox 2" or "Container 14". Recognised apps keep the app's own name, which
+says what you run and nothing about where.
+
+The picture has the detail the page has, rendered as a clean static image
+without traffic animations. A phone opens with icons alone, so choose
+**Names** first there for a picture with names in it.
+
+The picture is made in your browser. It is not sent to Cerberus.
+
+## Privacy, security and trust boundaries
+
+- **No network scanning or packet capture.** The map adds no port scanner, ARP
+  sweeper, active network probe or packet capture. Everything on the map is
+  derived passively from inventory Cerberus already collects (Proxmox, Docker,
+  Kubernetes, TrueNAS, VMware, PBS, PMG and host agents) plus availability
+  checks you explicitly configure.
+- **Host-side filtering for passive peer links.** On Linux hosts running the
+  Cerberus agent, established internal TCP sockets from `/proc/net/tcp` and
+  `/proc/net/tcp6` are filtered on the host before sending. Loopback and public
+  internet addresses are discarded, and only peers matching other resources
+  monitored by your Cerberus instance are linked.
+- **No extra agent privileges and no external uploads.** The map requires no
+  additional agent capabilities or credentials. Layout, hover inspection and
+  PNG/SVG export all run locally in your browser, and nothing on the map leaves
+  your Cerberus instance.
+- **Same authentication, RBAC and organisation isolation.** The map page,
+  `GET /api/agent/topology`, `pulse topology` and MCP `get_topology` enforce
+  the same session or API token authentication, `monitoring:read` scope and
+  per-organisation isolation as the rest of Cerberus. Non-admin users only see
+  resources visible to their organisation and are not shown admin settings
+  shortcuts.
+- **Explicit evidence levels.** The live topology graph tags every edge as
+  `observed` (directly reported telemetry such as parent host, storage
+  consumers, passive internal sockets, gateways and DNS), `configured`
+  (declared routes and mounts such as Traefik, Caddy Docker Proxy, Kubernetes
+  Ingress, Docker volumes or availability checks), or `inferred` (heuristics
+  such as filesystem-size mount matching or same-stack data backend links).
+  Unmonitored gateways appear as dashed tiles rather than guessed devices.
+- **Fail-closed anonymisation for sharing.** Turning on **Hide names** in the
+  UI replaces hostnames, addresses, clusters and network names before exporting
+  an image. Requesting `anonymize=true` (API or MCP) or `--anonymize` (CLI)
+  applies strict allowlist redaction to nodes, networks, edges, exposures and
+  error messages, refusing to return output if redaction is not confirmed.
+
+## API, CLI and MCP access
+
+The live topology graph is also available as a read-only surface behind
+`monitoring:read` authentication:
+
+- **HTTP API:** `GET /api/agent/topology` with optional query filters
+  `resourceId`, `platform`, `network`, `relationshipType`, `limit`,
+  `summaryOnly` and `anonymize=true`.
+- **CLI:** `pulse topology` (JSON or `--format markdown`, with `--resource-id`,
+  `--platform`, `--network`, `--relationship-type`, `--limit`,
+  `--summary-only` and `--anonymize`).
+- **MCP:** `get_topology` in `pulse-mcp`, projected from the agent capability
+  manifest with the same filters and fail-closed `anonymize=true` redaction.
+
+## What the map does not show
+
+- The Internet tile is drawn, not monitored, and never shows live traffic
+  motion.
+- Firewall rules (only whether the Proxmox guest NIC firewall flag is set),
+  packet contents, or connections to unmonitored devices.
+- Devices with no check and no agent.

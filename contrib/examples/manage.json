@@ -1,0 +1,16 @@
+{
+  "host": "https://127.0.0.1:8006",
+  "node": "pve",
+  "tokenId": "cerberus@pve!manage",
+  "secret": "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
+  "caFile": "/etc/cerberus/pve-root-ca.pem",
+  "docker": [
+    {
+      "name": "docker-01",
+      "host": "https://10.0.0.20:2376",
+      "caFile": "/etc/cerberus/docker/docker-01/ca.pem",
+      "certFile": "/etc/cerberus/docker/docker-01/cert.pem",
+      "keyFile": "/etc/cerberus/docker/docker-01/key.pem"
+    }
+  ]
+}

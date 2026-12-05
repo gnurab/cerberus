@@ -1,0 +1,1206 @@
+import { For, Show, Suspense, createEffect, createMemo, createSignal, onCleanup } from 'solid-js';
+import type { Component, JSX } from 'solid-js';
+import { A, useLocation, useNavigate } from '@solidjs/router';
+import BellIcon from 'lucide-solid/icons/bell';
+import LoaderCircleIcon from 'lucide-solid/icons/loader-circle';
+import ListChecksIcon from 'lucide-solid/icons/list-checks';
+import LayoutDashboardIcon from 'lucide-solid/icons/layout-dashboard';
+import SettingsIcon from 'lucide-solid/icons/settings';
+import Maximize2Icon from 'lucide-solid/icons/maximize-2';
+import Minimize2Icon from 'lucide-solid/icons/minimize-2';
+import { getPlatformIcon } from '@/features/platformPage/platformIcon';
+import {
+  MobileNavBar,
+  type MobileNavBarPrimaryTab as PrimaryTab,
+  type MobileNavBarUtilityTab as UtilityTab,
+} from '@/components/shared/MobileNavBar';
+import {
+  getMobileNavTabAriaDescription,
+  getMobileNavTabAriaLabel,
+  type MobileNavBarIcon,
+} from '@/components/shared/mobileNavBarModel';
+import {
+  createStableTabList,
+  primaryNavTabEquals,
+  utilityNavTabEquals,
+} from '@/components/shared/stableNavTabs';
+import {
+  PRIMARY_PLATFORM_NAV_IDS,
+  buildPrimaryPlatformNavigationVisibility,
+  primaryPlatformNavigationIsVisible,
+  selectFirstVisiblePrimaryPlatformNavigationId,
+  type PlatformNavigationVisibility,
+  type PrimaryPlatformNavId,
+} from '@/features/platformNavigation/platformNavigationModel';
+import { OrgSwitcher } from '@/components/OrgSwitcher';
+import { openWhatsNewDialog } from '@/components/WhatsNewCard';
+import { normalizeReleaseVersion } from '@/components/updateVersion';
+import { isReleaseVersion } from '@/components/whatsNewModel';
+import { PulseBrandMark } from '@/components/Brand/PulseBrandMark';
+import { PulsePatrolLogo } from '@/components/Brand/PulsePatrolLogo';
+import { MONITORING_READ_SCOPE, SETTINGS_READ_SCOPE } from '@/constants/apiScopes';
+import type { Organization } from '@/api/orgs';
+import type { VersionInfo } from '@/api/updates';
+import type { Alert, State } from '@/types/api';
+import { useKioskMode } from '@/hooks/useKioskMode';
+import { layoutStore } from '@/utils/layout';
+import { logger } from '@/utils/logger';
+import { getActiveTabForPath } from '@/routing/navigation';
+import { preloadRouteModule } from '@/routing/routePreload';
+import {
+  AVAILABILITY_PATH,
+  DOCKER_PATH,
+  INFRASTRUCTURE_MAP_PATH,
+  KUBERNETES_PATH,
+  PROXMOX_PATH,
+  STANDALONE_PATH,
+  TRUENAS_PATH,
+  VMWARE_PATH,
+  buildAvailabilityPath,
+  buildDockerPath,
+  buildKubernetesPath,
+  buildProxmoxPath,
+  buildStandalonePath,
+  buildTrueNASPath,
+  buildVmwarePath,
+  isStandaloneVmsRoute,
+} from '@/routing/resourceLinks';
+import { getKioskModePreference, setKioskMode } from '@/utils/url';
+import { updateStore } from '@/stores/updates';
+import { aiAvailabilityStore } from '@/stores/aiAvailability';
+import { getActionApprovalBadgePresentation } from '@/features/actions/actionPresentation';
+import { actionInboxStore } from '@/stores/actionInbox';
+import { patrolAttentionStore } from '@/stores/patrolAttention';
+import { isPro } from '@/stores/licenseCommercial';
+import { runtimeBranding } from '@/stores/systemSettings';
+import { presentationPolicyHidesUpgradePrompts } from '@/stores/sessionPresentationPolicy';
+import type { AppConnectionStatus, OrganizationListIssue } from '@/useAppRuntimeState';
+import { buildInfrastructureWorkspacePath } from '@/components/Settings/infrastructureWorkspaceModel';
+import {
+  InfrastructureMapHeaderButton,
+  InfrastructureMapNavTab,
+} from '@/features/infrastructureMap/InfrastructureMapEntry';
+import { PreviewTag } from '@/components/FeatureRelease';
+import { isFeatureAvailable } from '@/utils/featureReleases';
+import { t, activeLocale, setLocalePreference } from '@/i18n';
+
+const ROOT_PROXMOX_PATH = buildProxmoxPath();
+const ROOT_DOCKER_PATH = buildDockerPath();
+const ROOT_KUBERNETES_PATH = buildKubernetesPath();
+const ROOT_TRUENAS_PATH = buildTrueNASPath();
+const ROOT_VMWARE_PATH = buildVmwarePath();
+const ROOT_STANDALONE_PATH = buildStandalonePath();
+const ROOT_AVAILABILITY_PATH = buildAvailabilityPath();
+const ROOT_INFRASTRUCTURE_SETTINGS_PATH = buildInfrastructureWorkspacePath();
+const ROOT_ALERTS_PATH = '/alerts';
+const PRIMARY_ROUTE_PREFIX_BY_ID: Record<PrimaryPlatformNavId, string> = {
+  proxmox: PROXMOX_PATH,
+  docker: DOCKER_PATH,
+  kubernetes: KUBERNETES_PATH,
+  truenas: TRUENAS_PATH,
+  vmware: VMWARE_PATH,
+  standalone: STANDALONE_PATH,
+  availability: AVAILABILITY_PATH,
+};
+type PrimaryRouteMemory = Partial<Record<PrimaryPlatformNavId, string>>;
+let primaryRouteMemory: PrimaryRouteMemory = {};
+
+function resolveStandaloneSubTabTitle(pathname: string): string {
+  const normalized = pathname.replace(/\/+$/, '');
+  if (normalized === buildStandalonePath('availability')) return t('nav.availabilityChecks.label');
+  return t('nav.standalone.label');
+}
+
+const isHeldStandaloneVmsRoute = (route: string) =>
+  isStandaloneVmsRoute(route) && !isFeatureAvailable('standaloneVms');
+
+const isLegacyStandaloneAvailabilityRoute = (route: string) =>
+  route.split(/[?#]/, 1)[0]?.replace(/\/+$/, '') === buildStandalonePath('availability');
+
+function routeBelongsToPrimaryTab(route: string, tabId: PrimaryPlatformNavId): boolean {
+  // A guessed or retired address must not become the remembered Machines entry point.
+  if (
+    tabId === 'standalone' &&
+    (isHeldStandaloneVmsRoute(route) || isLegacyStandaloneAvailabilityRoute(route))
+  ) {
+    return false;
+  }
+  const prefix = PRIMARY_ROUTE_PREFIX_BY_ID[tabId];
+  const pathname = route.split(/[?#]/, 1)[0]?.replace(/\/+$/, '') || '/';
+  return pathname === prefix || pathname.startsWith(`${prefix}/`);
+}
+
+function isPrimaryPlatformNavId(tabId: string | null | undefined): tabId is PrimaryPlatformNavId {
+  return Boolean(tabId && tabId in PRIMARY_ROUTE_PREFIX_BY_ID);
+}
+
+function currentPrimaryRoute(pathname: string, search: string, hash: string): string {
+  return `${pathname}${search}${hash}`;
+}
+
+function resolvePrimaryNavigationRoute(tab: PrimaryTab, routeMemory: PrimaryRouteMemory): string {
+  if (!tab.enabled) {
+    return tab.settingsRoute;
+  }
+  const remembered = routeMemory[tab.id as PrimaryPlatformNavId];
+  if (remembered && routeBelongsToPrimaryTab(remembered, tab.id as PrimaryPlatformNavId)) {
+    return remembered;
+  }
+  return tab.route;
+}
+
+export function resetPrimaryNavigationRouteMemory() {
+  primaryRouteMemory = {};
+}
+
+/**
+ * Whether this session is allowed to reach settings surfaces.
+ *
+ * Session/cookie auth carries no token scopes, so an absent or empty scope list
+ * means "unrestricted". A scoped API token needs the wildcard or settings:read.
+ * Kiosk tokens are minted with monitoring:read only, so they fail this check and
+ * must never be handed a settings tab, a settings route, or a banner that links
+ * into settings (#1650).
+ */
+export function sessionHasSettingsAccess(scopes: string[] | undefined): boolean {
+  if (!scopes || scopes.length === 0) return true;
+  return scopes.includes('*') || scopes.includes(SETTINGS_READ_SCOPE);
+}
+const NAV_TAB_ICON_CLASS = 'w-3.5 h-3.5 xl:w-4 xl:h-4 shrink-0';
+
+const makeDecorativePlatformIcon = (
+  key: Parameters<typeof getPlatformIcon>[0],
+): MobileNavBarIcon => {
+  const BaseIcon = getPlatformIcon(key) as Component<{ class?: string; title?: string }>;
+  return (props) => <BaseIcon class={props.class} title="" />;
+};
+
+const PRIMARY_TAB_ICONS: Record<PrimaryPlatformNavId, MobileNavBarIcon> = {
+  proxmox: makeDecorativePlatformIcon('proxmox'),
+  docker: makeDecorativePlatformIcon('docker'),
+  kubernetes: makeDecorativePlatformIcon('kubernetes'),
+  truenas: makeDecorativePlatformIcon('truenas'),
+  vmware: getPlatformIcon('vmware'),
+  standalone: getPlatformIcon('standalone'),
+  availability: getPlatformIcon('availability'),
+};
+
+const DecorativePatrolIcon: MobileNavBarIcon = (props) => (
+  <PulsePatrolLogo class={props.class} decorative />
+);
+
+export interface AppLayoutProps {
+  connectionStatus: () => AppConnectionStatus;
+  lastUpdateText: () => string;
+  versionInfo: () => VersionInfo | null;
+  hasAuth: () => boolean;
+  needsAuth: () => boolean;
+  proxyAuthInfo: () => { username?: string; logoutURL?: string } | null;
+  handleLogout: () => void;
+  isLoggingOut?: () => boolean;
+  state: () => State;
+  platformVisibility?: () => PlatformNavigationVisibility;
+  tokenScopes: () => string[] | undefined;
+  organizations: () => Organization[];
+  activeOrgID: () => string;
+  orgsLoading: () => boolean;
+  organizationListIssue: () => OrganizationListIssue | null;
+  onRetryOrganizationList: () => void;
+  showOrgSwitcher: () => boolean;
+  onSwitchOrg: (orgID: string) => void;
+  children?: JSX.Element;
+}
+
+export function ConnectionStatusBadge(props: {
+  connectionStatus: () => AppConnectionStatus;
+  class?: string;
+}) {
+  const status = () => props.connectionStatus();
+  const showSpinner = () =>
+    status().kind === 'sync-reconnecting' || status().kind === 'reconnecting';
+  const showLabelByDefault = () => status().tone !== 'healthy';
+  const containerClass = () => {
+    if (status().tone === 'healthy') {
+      return 'connected bg-green-200 dark:bg-green-900 text-green-900 dark:text-green-100 min-w-6 h-6 group-hover:px-3';
+    }
+    if (status().tone === 'warning') {
+      return 'degraded bg-amber-200 dark:bg-amber-900 text-amber-900 dark:text-amber-100 py-1 px-2';
+    }
+    if (status().kind === 'reconnecting') {
+      return 'reconnecting bg-yellow-200 dark:bg-yellow-900 text-yellow-900 dark:text-yellow-100 py-1 px-2';
+    }
+    return 'disconnected bg-surface-hover text-base-content py-1 px-2';
+  };
+  const indicatorClass = () => {
+    if (status().tone === 'healthy') {
+      return 'bg-green-600 dark:bg-green-400';
+    }
+    if (status().tone === 'warning') {
+      return 'bg-amber-600 dark:bg-amber-300';
+    }
+    return 'bg-slate-600';
+  };
+
+  return (
+    <div
+      class={`group status text-xs rounded-full flex items-center justify-center transition-all duration-500 ease-in-out ${containerClass()} ${props.class ?? ''}`}
+      title={status().detail}
+      role="status"
+      aria-label={status().detail}
+    >
+      <Show when={showSpinner()}>
+        <svg class="animate-spin h-3 w-3 shrink-0" fill="none" viewBox="0 0 24 24">
+          <circle
+            class="opacity-25"
+            cx="12"
+            cy="12"
+            r="10"
+            stroke="currentColor"
+            stroke-width="4"
+          />
+          <path
+            class="opacity-75"
+            fill="currentColor"
+            d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
+          />
+        </svg>
+      </Show>
+      <Show when={!showSpinner()}>
+        <span class={`h-2.5 w-2.5 rounded-full shrink-0 ${indicatorClass()}`} />
+      </Show>
+      <span
+        class={`whitespace-nowrap overflow-hidden transition-all duration-500 ${
+          showLabelByDefault()
+            ? 'max-w-[170px] ml-2 opacity-100'
+            : 'max-w-0 group-hover:max-w-[120px] group-hover:ml-2 group-hover:mr-1 opacity-0 group-hover:opacity-100'
+        }`}
+      >
+        {status().label}
+      </span>
+    </div>
+  );
+}
+
+export function AppLayout(props: AppLayoutProps) {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const kioskMode = useKioskMode();
+  const brandMotionActive = createMemo(() => props.connectionStatus().tone === 'healthy');
+  const customBrandLogo = createMemo(() =>
+    runtimeBranding().enabled ? runtimeBranding().logoDataUrl : '',
+  );
+  const customBrandName = createMemo(() =>
+    runtimeBranding().enabled ? runtimeBranding().displayName.trim() : '',
+  );
+  const browserBrandName = createMemo(() => customBrandName() || 'Cerberus');
+  const getNavigationActiveTab = () =>
+    isHeldStandaloneVmsRoute(location.pathname) ? null : getActiveTabForPath(location.pathname);
+
+  // With one workspace there is no useful picker to give up space. On phones,
+  // let its full name share the height of the account controls and user name.
+  const compactWorkspaceHeader = () =>
+    props.hasAuth() &&
+    !props.needsAuth() &&
+    props.showOrgSwitcher() &&
+    props.organizations().length === 1 &&
+    !props.organizationListIssue() &&
+    Boolean(props.proxyAuthInfo()?.username);
+
+  const [headerVisible, setHeaderVisible] = createSignal(true);
+  const [primaryRouteMemoryVersion, setPrimaryRouteMemoryVersion] = createSignal(0);
+  let headerEl: HTMLElement | undefined;
+  let headerHideTimeout: ReturnType<typeof setTimeout> | undefined;
+
+  const clearHeaderHideTimeout = () => {
+    if (headerHideTimeout !== undefined) {
+      clearTimeout(headerHideTimeout);
+      headerHideTimeout = undefined;
+    }
+  };
+
+  const showHeader = () => {
+    clearHeaderHideTimeout();
+    setHeaderVisible(true);
+  };
+
+  const scheduleHideHeader = (delayMs: number) => {
+    clearHeaderHideTimeout();
+    headerHideTimeout = setTimeout(() => {
+      setHeaderVisible(false);
+      headerHideTimeout = undefined;
+    }, delayMs);
+  };
+
+  createEffect(() => {
+    const scopes = props.tokenScopes();
+    if (scopes && scopes.length === 1 && scopes[0] === MONITORING_READ_SCOPE) {
+      const preference = getKioskModePreference();
+      if (preference === null) {
+        setKioskMode(true);
+      }
+    }
+  });
+
+  // Reflect the active tab in the browser tab title so multi-tab use,
+  // browser history, and screen-reader page-title announcements all
+  // identify the current Cerberus surface instead of every page reading
+  // as the bare app name.
+  const tabTitleForActive = (
+    active: NonNullable<ReturnType<typeof getActiveTabForPath>>,
+  ): string => {
+    switch (active) {
+      case 'proxmox':
+        return 'Proxmox';
+      case 'docker':
+        return 'Docker';
+      case 'kubernetes':
+        return 'Kubernetes';
+      case 'truenas':
+        return 'TrueNAS';
+      case 'vmware':
+        return 'vSphere';
+      case 'standalone':
+        return t('nav.standalone.label');
+      case 'availability':
+        return t('nav.availability.label');
+      case 'alerts':
+        return t('nav.alerts.label');
+      case 'actions':
+        return t('nav.actions.label');
+      case 'overview':
+        return t('nav.overview.label');
+      case 'ai':
+        return 'Patrol';
+      case 'settings':
+        return t('nav.settings.label');
+    }
+  };
+  createEffect(() => {
+    const active = getNavigationActiveTab();
+    if (!active) {
+      // Map stays outside the platform/utility tab enum so it remains
+      // independent of platform visibility and mobile bottom tabs.
+      const onMap =
+        isFeatureAvailable('infrastructureMap') &&
+        location.pathname.replace(/\/+$/, '') === INFRASTRUCTURE_MAP_PATH;
+      document.title = onMap ? `Map · ${browserBrandName()}` : browserBrandName();
+      return;
+    }
+    // The standalone (Machines) section has sub-tabs with their own labels.
+    // Show the sub-tab title when one is active so the browser tab reflects
+    // the actual page (e.g. "Availability checks" not "Machines").
+    if (active === 'standalone') {
+      const subTab = resolveStandaloneSubTabTitle(location.pathname);
+      document.title = `${subTab} · ${browserBrandName()}`;
+      return;
+    }
+    document.title = `${tabTitleForActive(active)} · ${browserBrandName()}`;
+  });
+
+  // Keep the document language in sync with the chosen locale for a11y.
+  createEffect(() => {
+    document.documentElement.lang = activeLocale();
+  });
+
+  const toggleKioskMode = () => {
+    setKioskMode(!kioskMode());
+  };
+
+  // Scope-limited sessions (kiosk API tokens) have no way back into the full
+  // shell, so kiosk is not theirs to leave. Sessions that can reach settings
+  // chose kiosk themselves and keep the escape hatch.
+  const hasSettingsAccess = createMemo(() => sessionHasSettingsAccess(props.tokenScopes()));
+
+  const platformNavigationVisibility = createMemo(
+    () =>
+      props.platformVisibility?.() ??
+      buildPrimaryPlatformNavigationVisibility(props.state().resources || []),
+  );
+  const primaryInfrastructureRouteById: Record<PrimaryPlatformNavId, string> = {
+    proxmox: ROOT_PROXMOX_PATH,
+    docker: ROOT_DOCKER_PATH,
+    kubernetes: ROOT_KUBERNETES_PATH,
+    truenas: ROOT_TRUENAS_PATH,
+    vmware: ROOT_VMWARE_PATH,
+    standalone: ROOT_STANDALONE_PATH,
+    availability: ROOT_AVAILABILITY_PATH,
+  };
+  const primaryWorkspacePath = createMemo(() => {
+    const navId = selectFirstVisiblePrimaryPlatformNavigationId(platformNavigationVisibility());
+    return navId ? primaryInfrastructureRouteById[navId] : ROOT_ALERTS_PATH;
+  });
+
+  createEffect(() => {
+    const activeTab = getNavigationActiveTab();
+    if (!isPrimaryPlatformNavId(activeTab)) return;
+    const route = currentPrimaryRoute(location.pathname, location.search, location.hash);
+    if (!routeBelongsToPrimaryTab(route, activeTab)) return;
+    if (primaryRouteMemory[activeTab] === route) return;
+    primaryRouteMemory = { ...primaryRouteMemory, [activeTab]: route };
+    setPrimaryRouteMemoryVersion((version) => version + 1);
+  });
+
+  createEffect(() => {
+    if (kioskMode()) {
+      setHeaderVisible(true);
+      scheduleHideHeader(1500);
+    } else {
+      clearHeaderHideTimeout();
+      setHeaderVisible(true);
+    }
+  });
+
+  createEffect(() => {
+    if (!kioskMode()) return;
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      if (!hasSettingsAccess()) {
+        // A kiosk-token session cannot exit kiosk: setKioskMode(false) is sticky
+        // for the rest of the session and would strand the display on chrome it
+        // has no authority to use. Give it the same temporary header peek the
+        // hover and touch affordances give instead.
+        showHeader();
+        scheduleHideHeader(3000);
+        return;
+      }
+      toggleKioskMode();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    onCleanup(() => window.removeEventListener('keydown', onKeyDown));
+  });
+
+  createEffect(() => {
+    // Kiosk hides the navigation, but the redirect is not a kiosk decoration:
+    // a session whose token cannot read settings must stay off these routes
+    // whether or not kiosk is currently on (#1650).
+    if (!kioskMode() && hasSettingsAccess()) return;
+    const normalizedPath = location.pathname.replace(/\/+$/, '') || '/';
+    const blockedPrefixes = ['/settings', '/patrol'];
+    const isBlocked = blockedPrefixes.some(
+      (prefix) => normalizedPath === prefix || normalizedPath.startsWith(prefix + '/'),
+    );
+
+    const isAlertsPath = normalizedPath === '/alerts' || normalizedPath.startsWith('/alerts/');
+    const isAlertConfigTab =
+      isAlertsPath &&
+      normalizedPath !== '/alerts' &&
+      normalizedPath !== '/alerts/overview' &&
+      normalizedPath !== '/alerts/history' &&
+      !normalizedPath.startsWith('/alerts/overview/') &&
+      !normalizedPath.startsWith('/alerts/history/');
+
+    const targetPath = primaryWorkspacePath();
+    if ((isBlocked || isAlertConfigTab) && normalizedPath !== targetPath) {
+      navigate(targetPath, { replace: true });
+    }
+  });
+
+  createEffect(() => {
+    if (!kioskMode()) return;
+
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.pointerType !== 'touch') return;
+      if (event.clientY > 60) return;
+      showHeader();
+      scheduleHideHeader(3000);
+    };
+
+    window.addEventListener('pointerdown', onPointerDown, { passive: true, capture: true });
+    onCleanup(() => window.removeEventListener('pointerdown', onPointerDown, true));
+
+    if (typeof (window as { PointerEvent?: unknown }).PointerEvent === 'undefined') {
+      const onTouchStart = (event: TouchEvent) => {
+        const touch = event.touches?.[0];
+        if (!touch || touch.clientY > 60) return;
+        showHeader();
+        scheduleHideHeader(3000);
+      };
+      window.addEventListener('touchstart', onTouchStart, { passive: true, capture: true });
+      onCleanup(() => window.removeEventListener('touchstart', onTouchStart, true));
+    }
+  });
+
+  onCleanup(() => {
+    clearHeaderHideTimeout();
+  });
+
+  const getActiveTabDesktop = getNavigationActiveTab;
+  const getActiveTabMobile = getNavigationActiveTab;
+  const actionApprovalBadge = createMemo(() =>
+    getActionApprovalBadgePresentation(actionInboxStore.pendingActionCount),
+  );
+  const patrolAttentionCount = createMemo(() => patrolAttentionStore.summary()?.activeCount ?? 0);
+  const patrolAttentionCountLabel = createMemo(() => {
+    const count = patrolAttentionCount();
+    if (count <= 0) return undefined;
+    return t(count === 1 ? 'nav.patrolAttention.singular' : 'nav.patrolAttention.plural', { count });
+  });
+
+  // Platform/runtime nav is resource-admitted. A platform or runtime lens only
+  // appears when the support manifest says the surface is supported and the
+  // current resource snapshot proves that surface is actually present.
+  const primaryTabsSource = createMemo<PrimaryTab[]>(() => {
+    const visible = platformNavigationVisibility();
+    const isVisible = (id: PrimaryTab['id']) =>
+      primaryPlatformNavigationIsVisible(visible, id as PrimaryPlatformNavId);
+    const allPrimaryTabs: PrimaryTab[] = [
+      // Cerberus start page: whole-server summary plus guest and Docker management.
+      {
+        id: 'overview',
+        label: t('nav.overview.label'),
+        route: '/overview',
+        settingsRoute: '/overview',
+        tooltip: t('nav.overview.tooltip'),
+        enabled: hasSettingsAccess(),
+        live: hasSettingsAccess(),
+        icon: LayoutDashboardIcon,
+        alwaysShow: false,
+      },
+      {
+        id: 'proxmox',
+        label: 'Proxmox',
+        route: ROOT_PROXMOX_PATH,
+        settingsRoute: ROOT_INFRASTRUCTURE_SETTINGS_PATH,
+        tooltip: t('nav.proxmox.tooltip'),
+        enabled: isVisible('proxmox'),
+        live: isVisible('proxmox'),
+        icon: PRIMARY_TAB_ICONS.proxmox,
+        alwaysShow: false,
+      },
+      {
+        id: 'docker',
+        label: 'Docker',
+        route: ROOT_DOCKER_PATH,
+        settingsRoute: ROOT_INFRASTRUCTURE_SETTINGS_PATH,
+        tooltip: t('nav.docker.tooltip'),
+        enabled: isVisible('docker'),
+        live: isVisible('docker'),
+        icon: PRIMARY_TAB_ICONS.docker,
+        alwaysShow: false,
+      },
+      {
+        id: 'kubernetes',
+        label: 'Kubernetes',
+        route: ROOT_KUBERNETES_PATH,
+        settingsRoute: ROOT_INFRASTRUCTURE_SETTINGS_PATH,
+        tooltip: t('nav.kubernetes.tooltip'),
+        enabled: isVisible('kubernetes'),
+        live: isVisible('kubernetes'),
+        icon: PRIMARY_TAB_ICONS.kubernetes,
+        alwaysShow: false,
+      },
+      {
+        id: 'truenas',
+        label: 'TrueNAS',
+        route: ROOT_TRUENAS_PATH,
+        settingsRoute: ROOT_INFRASTRUCTURE_SETTINGS_PATH,
+        tooltip: t('nav.truenas.tooltip'),
+        enabled: isVisible('truenas'),
+        live: isVisible('truenas'),
+        icon: PRIMARY_TAB_ICONS.truenas,
+        alwaysShow: false,
+      },
+      {
+        id: 'vmware',
+        label: 'vSphere',
+        route: ROOT_VMWARE_PATH,
+        settingsRoute: ROOT_INFRASTRUCTURE_SETTINGS_PATH,
+        tooltip: t('nav.vmware.tooltip'),
+        enabled: isVisible('vmware'),
+        live: isVisible('vmware'),
+        icon: PRIMARY_TAB_ICONS.vmware,
+        alwaysShow: false,
+      },
+      {
+        id: 'standalone',
+        label: t('nav.standalone.label'),
+        route: ROOT_STANDALONE_PATH,
+        settingsRoute: ROOT_INFRASTRUCTURE_SETTINGS_PATH,
+        tooltip: t('nav.standalone.tooltip'),
+        enabled: isVisible('standalone'),
+        live: isVisible('standalone'),
+        icon: PRIMARY_TAB_ICONS.standalone,
+        alwaysShow: false,
+      },
+      {
+        id: 'availability',
+        label: t('nav.availability.label'),
+        route: ROOT_AVAILABILITY_PATH,
+        settingsRoute: ROOT_INFRASTRUCTURE_SETTINGS_PATH,
+        tooltip: t('nav.availability.tooltip'),
+        enabled:
+          isVisible('availability') ||
+          (hasSettingsAccess() && PRIMARY_PLATFORM_NAV_IDS.some((id) => isVisible(id))),
+        live: isVisible('availability'),
+        icon: PRIMARY_TAB_ICONS.availability,
+        alwaysShow: false,
+      },
+    ];
+
+    return allPrimaryTabs.filter((tab) => tab.alwaysShow || tab.enabled);
+  });
+
+  // Both tab memos rebuild their arrays from live store reads (activeAlerts is
+  // replaced wholesale on every websocket state message), so without identity
+  // stabilization every reference-keyed <For> consumer recreates all nav
+  // buttons each tick — dropping taps that land mid-rebuild.
+  const primaryTabs = createStableTabList(primaryTabsSource, primaryNavTabEquals);
+
+  const utilityTabsSource = createMemo<UtilityTab[]>(() => {
+    const allAlerts = props.state().activeAlerts || [];
+    const breakdown = allAlerts.reduce(
+      (accumulator, alert: Alert) => {
+        if (alert?.acknowledged) return accumulator;
+        const level = String(alert?.level || '').toLowerCase();
+        if (level === 'critical') {
+          accumulator.critical += 1;
+        } else {
+          accumulator.warning += 1;
+        }
+        return accumulator;
+      },
+      { warning: 0, critical: 0 },
+    );
+    const activeAlertCount = breakdown.warning + breakdown.critical;
+
+    const tabs: UtilityTab[] = [
+      {
+        id: 'alerts',
+        label: t('nav.alerts.label'),
+        route: '/alerts',
+        tooltip: t('nav.alerts.tooltip'),
+        badge: null,
+        count: activeAlertCount,
+        breakdown,
+        icon: BellIcon,
+      },
+      // Patrol cannot run without an enabled, configured AI provider, so its
+      // tab follows that session capability. Turning AI off in Settings hides
+      // every AI entry point (#905); the route itself stays reachable for
+      // links and the settings handoff.
+      ...(aiAvailabilityStore.enabled === true
+        ? [
+            {
+              id: 'ai' as const,
+              label: 'Patrol',
+              route: '/patrol',
+              tooltip: t('nav.patrol.tooltip'),
+              badge: null,
+              count: patrolAttentionCount() || undefined,
+              countLabel: patrolAttentionCountLabel(),
+              breakdown: undefined,
+              icon: DecorativePatrolIcon,
+            },
+          ]
+        : []),
+      {
+        id: 'actions',
+        label: t('nav.actions.label'),
+        route: '/actions',
+        tooltip: t('nav.actions.tooltip'),
+        badge: null,
+        count: actionApprovalBadge()?.count,
+        countLabel: actionApprovalBadge()?.label,
+        breakdown: undefined,
+        icon: ListChecksIcon,
+      },
+    ];
+
+    if (hasSettingsAccess()) {
+      tabs.push({
+        id: 'settings',
+        label: t('nav.settings.label'),
+        route: '/settings',
+        tooltip: t('nav.settings.tooltip'),
+        badge: updateStore.isUpdateVisible() ? 'update' : null,
+        count: undefined,
+        breakdown: undefined,
+        icon: SettingsIcon,
+      });
+    }
+
+    return tabs;
+  });
+
+  const utilityTabs = createStableTabList(utilityTabsSource, utilityNavTabEquals);
+
+  const warmNavigationTarget = (route: string) => {
+    void preloadRouteModule(route).catch((error) => {
+      logger.warn('Failed to warm navigation target', {
+        route,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+  };
+
+  const handlePrimaryClick = (tab: PrimaryTab) => {
+    const targetRoute = resolvePrimaryNavigationRoute(tab, primaryRouteMemory);
+    warmNavigationTarget(targetRoute);
+    navigate(targetRoute);
+  };
+
+  const handleUtilityClick = (tab: UtilityTab) => {
+    warmNavigationTarget(tab.route);
+    navigate(tab.route);
+  };
+
+  const getPrimaryTargetRoute = (tab: PrimaryTab) => {
+    // Route memory lives across AppLayout remounts. Track local writes with a
+    // signal so link hrefs update as users move within a platform, including
+    // for native middle-click and context-menu navigation.
+    void primaryRouteMemoryVersion();
+    return resolvePrimaryNavigationRoute(tab, primaryRouteMemory);
+  };
+
+  const renderPrimaryNavigationTab = (tab: PrimaryTab) => {
+    const isActive = () => getActiveTabDesktop() === tab.id;
+    const needsSetup = () => !tab.enabled;
+    const targetRoute = () => getPrimaryTargetRoute(tab);
+    const Icon = tab.icon;
+    const baseClasses = 'cb-nav-word';
+
+    const className = () => {
+      if (isActive()) {
+        return baseClasses;
+      }
+      if (needsSetup()) {
+        return `${baseClasses} opacity-70`;
+      }
+      return baseClasses;
+    };
+
+    const title = () =>
+      needsSetup() ? t('nav.notConfigured', { label: tab.label }) : tab.tooltip;
+
+    return (
+      <A
+        href={targetRoute()}
+        class={className()}
+        aria-label={tab.label}
+        aria-current={isActive() ? 'page' : undefined}
+        onMouseEnter={() => warmNavigationTarget(targetRoute())}
+        onFocus={() => warmNavigationTarget(targetRoute())}
+        title={title()}
+      >
+        <span aria-hidden="true" class="hidden">
+          <Icon class={NAV_TAB_ICON_CLASS} />
+        </span>
+        <span class="inline-flex items-center gap-1">
+          <span>{tab.label}</span>
+          <Show when={tab.badge}>
+            <span class="px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-muted bg-surface-hover rounded-sm">
+              {tab.badge}
+            </span>
+          </Show>
+        </span>
+      </A>
+    );
+  };
+
+  return (
+    <div
+      class={`pulse-shell ${layoutStore.isFullWidth() || kioskMode() ? 'pulse-shell--full-width' : ''} ${!kioskMode() ? 'pb-safe-or-14 lg:pb-0' : ''}`}
+    >
+      {/* The skip-to-content link renders in App ahead of the global
+          banners; #main below is its target. */}
+      <Show when={kioskMode()}>
+        <div
+          class="fixed top-0 left-0 right-0 z-40 h-4 bg-transparent"
+          aria-hidden="true"
+          onMouseEnter={() => {
+            if (!kioskMode()) return;
+            showHeader();
+          }}
+          onMouseLeave={() => {
+            if (!kioskMode()) return;
+            scheduleHideHeader(500);
+          }}
+        />
+      </Show>
+      <div class={kioskMode() ? '' : 'cb-topbar lg:flex lg:h-16 lg:items-center lg:gap-10'}>
+      <header
+        class={`header flex flex-wrap items-center gap-1 sm:flex-nowrap sm:gap-2 ${
+          kioskMode()
+            ? 'fixed top-0 left-0 right-0 z-50 justify-end bg-surface shadow-xs'
+            : 'h-14 justify-between lg:contents'
+        }`}
+        style={
+          kioskMode()
+            ? {
+                transform: headerVisible() ? 'translateY(0)' : 'translateY(-100%)',
+                opacity: headerVisible() ? 1 : 0,
+                transition: `transform ${headerVisible() ? 200 : 300}ms ease, opacity ${headerVisible() ? 200 : 300}ms ease`,
+                'pointer-events': headerVisible() ? 'auto' : 'none',
+              }
+            : undefined
+        }
+        ref={(element) => {
+          headerEl = element;
+        }}
+        onMouseEnter={() => {
+          if (!kioskMode()) return;
+          showHeader();
+        }}
+        onMouseLeave={() => {
+          if (!kioskMode()) return;
+          scheduleHideHeader(500);
+        }}
+        onFocusIn={() => {
+          if (!kioskMode()) return;
+          showHeader();
+        }}
+        onFocusOut={(event) => {
+          if (!kioskMode()) return;
+          const next = event.relatedTarget as Node | null;
+          if (next && headerEl?.contains(next)) return;
+          scheduleHideHeader(500);
+        }}
+      >
+        <Show when={!kioskMode()}>
+          <div class="items-center lg:order-2" classList={{ hidden: !isFeatureAvailable('infrastructureMap'), flex: isFeatureAvailable('infrastructureMap') }}>
+            {/* The slot stays so the brand mark remains centered across viewports.
+                Desktop (`lg`+) surfaces Map in the primary tab bar, while narrower screens
+                keep the header button so mobile bottom nav stays uncluttered. */}
+            <Show when={isFeatureAvailable('infrastructureMap')}>
+              <div class="lg:hidden">
+                <InfrastructureMapHeaderButton />
+              </div>
+            </Show>
+          </div>
+          <div class="flex items-center gap-2 lg:order-1">
+            <div
+              class="pulse-brand-lockup flex items-center gap-2.5"
+              data-testid="pulse-brand-lockup"
+              data-live={brandMotionActive() ? 'true' : undefined}
+            >
+              <Show when={customBrandLogo()} fallback={<PulseBrandMark class="h-8 w-8" />}>
+                {(logoDataUrl) => (
+                  <img
+                    src={logoDataUrl()}
+                    alt={customBrandName() ? `${customBrandName()} logo` : 'Custom logo'}
+                    class="max-h-8 max-w-48 object-contain"
+                    data-testid="custom-brand-logo"
+                  />
+                )}
+              </Show>
+              <Show when={customBrandName() || !customBrandLogo()}>
+                <span class="pulse-brand-wordmark text-base font-medium text-base-content sm:text-lg">
+                  {customBrandName() || 'Cerberus'}
+                </span>
+              </Show>
+              <Show when={props.versionInfo()?.channel === 'rc'}>
+                <PreviewTag />
+              </Show>
+            </div>
+          </div>
+        </Show>
+        <div
+          class={`header-controls flex max-w-full flex-wrap items-center gap-1 sm:flex-nowrap sm:gap-2 ${kioskMode() ? '' : 'justify-end lg:order-3'}`}
+          classList={{
+            'max-sm:grid max-sm:grid-cols-[minmax(0,1fr)_auto_auto_auto]': compactWorkspaceHeader(),
+          }}
+        >
+          <Show when={props.hasAuth() && !props.needsAuth()}>
+            <div
+              class="flex min-w-0 items-center gap-1 sm:gap-2"
+              classList={{ 'max-sm:contents': compactWorkspaceHeader() }}
+            >
+              <Show when={props.showOrgSwitcher()}>
+                <OrgSwitcher
+                  class={compactWorkspaceHeader() ? 'max-sm:col-start-1 max-sm:row-span-2' : ''}
+                  orgs={props.organizations()}
+                  selectedOrgId={props.activeOrgID()}
+                  loading={props.orgsLoading()}
+                  listIssue={props.organizationListIssue()}
+                  onRetry={props.onRetryOrganizationList}
+                  onChange={props.onSwitchOrg}
+                />
+              </Show>
+              <button
+                type="button"
+                onClick={toggleKioskMode}
+                class={`cb-btn group relative flex h-9 w-9 shrink-0 items-center justify-center rounded-sm border border-border text-xs focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500 sm:h-10 sm:w-10 ${
+                  kioskMode()
+                    ? 'bg-blue-100 text-blue-700 hover:bg-blue-200 dark:bg-blue-900/25 dark:text-blue-300 dark:hover:bg-blue-800'
+                    : 'bg-transparent text-base-content hover:bg-surface-hover'
+                }`}
+                classList={{ 'max-sm:col-start-2 max-sm:row-start-1': compactWorkspaceHeader() }}
+                title={
+                  kioskMode() ? t('shell.kiosk.exitTitle') : t('shell.kiosk.enterTitle')
+                }
+                aria-label={kioskMode() ? t('shell.kiosk.exitAria') : t('shell.kiosk.enterAria')}
+                aria-pressed={kioskMode()}
+              >
+                <Show when={kioskMode()} fallback={<Maximize2Icon class="h-4 w-4 shrink-0" />}>
+                  <Minimize2Icon class="h-4 w-4 shrink-0" />
+                </Show>
+              </button>
+              <Show when={props.proxyAuthInfo()?.username}>
+                <span
+                  class="min-w-0 px-2 py-1 text-xs text-muted [overflow-wrap:anywhere]"
+                  classList={{
+                    'max-sm:col-span-3 max-sm:col-start-2 max-sm:row-start-2 max-sm:px-0 max-sm:py-0 max-sm:text-right':
+                      compactWorkspaceHeader(),
+                  }}
+                >
+                  {props.proxyAuthInfo()?.username}
+                </span>
+              </Show>
+              <button
+                type="button"
+                onClick={props.handleLogout}
+                disabled={props.isLoggingOut?.()}
+                aria-busy={props.isLoggingOut?.() || undefined}
+                class="cb-btn group relative flex h-9 w-9 shrink-0 items-center justify-center rounded-sm border border-border bg-transparent text-xs text-base-content hover:bg-surface-hover focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500 disabled:cursor-wait disabled:opacity-60 sm:h-10 sm:w-10"
+                classList={{ 'max-sm:col-start-3 max-sm:row-start-1': compactWorkspaceHeader() }}
+                title={props.isLoggingOut?.() ? t('shell.signingOut') : t('shell.logout')}
+                aria-label={props.isLoggingOut?.() ? t('shell.signingOut') : t('shell.logout')}
+              >
+                <Show
+                  when={props.isLoggingOut?.()}
+                  fallback={
+                    <svg
+                      class="h-4 w-4 shrink-0"
+                      fill="none"
+                      viewBox="0 0 24 24"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      aria-hidden="true"
+                    >
+                      <path
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                        d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"
+                      />
+                    </svg>
+                  }
+                >
+                  <LoaderCircleIcon class="h-4 w-4 animate-spin" aria-hidden="true" />
+                </Show>
+              </button>
+            </div>
+          </Show>
+          <div
+            class="hidden shrink-0 items-center overflow-hidden rounded-sm border border-border sm:flex"
+            role="group"
+            aria-label={t('shell.language.label')}
+          >
+            <button
+              type="button"
+              onClick={() => setLocalePreference('de')}
+              class={`px-2 py-1.5 text-xs font-semibold transition-colors ${
+                activeLocale() === 'de'
+                  ? 'bg-surface-hover text-base-content'
+                  : 'text-muted hover:bg-surface-hover'
+              }`}
+              aria-pressed={activeLocale() === 'de'}
+              title={t('shell.language.switchToGerman')}
+            >
+              DE
+            </button>
+            <button
+              type="button"
+              onClick={() => setLocalePreference('en')}
+              class={`px-2 py-1.5 text-xs font-semibold transition-colors ${
+                activeLocale() === 'en'
+                  ? 'bg-surface-hover text-base-content'
+                  : 'text-muted hover:bg-surface-hover'
+              }`}
+              aria-pressed={activeLocale() === 'en'}
+              title={t('shell.language.switchToEnglish')}
+            >
+              EN
+            </button>
+          </div>
+          <ConnectionStatusBadge
+            connectionStatus={props.connectionStatus}
+            class={`shrink-0 ${compactWorkspaceHeader() ? 'max-sm:col-start-4 max-sm:row-start-1' : ''}`}
+          />
+        </div>
+      </header>
+
+      <Show when={!kioskMode()}>
+        <nav
+          class="hidden h-full min-w-0 items-stretch gap-7 overflow-x-auto whitespace-nowrap scrollbar-hide lg:order-2 lg:flex lg:flex-1"
+          aria-label={t('nav.aria.primary')}
+        >
+          <Show when={isFeatureAvailable('infrastructureMap')}>
+            <div class="flex items-stretch gap-7" role="group" aria-label={t('nav.aria.overview')}>
+              <InfrastructureMapNavTab />
+            </div>
+            <Show when={primaryTabs().length > 0}>
+              <span
+                aria-hidden="true"
+                data-testid="infrastructure-map-nav-divider"
+                class="mb-1.5 h-4 w-px shrink-0 bg-border/80 xl:mx-0.5"
+              />
+            </Show>
+          </Show>
+          <div class="flex items-stretch gap-7" role="group" aria-label={t('nav.aria.infrastructure')}>
+            <For each={primaryTabs()}>{renderPrimaryNavigationTab}</For>
+          </div>
+          <div class="ml-auto flex items-stretch gap-7" role="group" aria-label={t('nav.aria.system')}>
+            <div class="flex items-stretch gap-7">
+              <For each={utilityTabs()}>
+                {(tab) => {
+                  const isActive = () => getActiveTabDesktop() === tab.id;
+                  const Icon = tab.icon;
+                  const baseClasses = 'cb-nav-word';
+
+                  const className = () => {
+                    if (isActive()) {
+                      return baseClasses;
+                    }
+                    return baseClasses;
+                  };
+
+                  return (
+                    <A
+                      href={tab.route}
+                      class={className()}
+                      aria-label={getMobileNavTabAriaLabel(tab)}
+                      aria-description={getMobileNavTabAriaDescription(tab)}
+                      aria-current={isActive() ? 'page' : undefined}
+                      onMouseEnter={() => warmNavigationTarget(tab.route)}
+                      onFocus={() => warmNavigationTarget(tab.route)}
+                      title={tab.tooltip}
+                    >
+                      <span aria-hidden="true" class="hidden">
+                        <Icon class={NAV_TAB_ICON_CLASS} />
+                      </span>
+                      <span class="flex items-center gap-1">
+                        <span>{tab.label}</span>{' '}
+                        {(() => {
+                          const total = tab.count ?? 0;
+                          if (total <= 0) {
+                            return null;
+                          }
+                          if (tab.id === 'alerts') {
+                            return (
+                              <span class="inline-flex items-center gap-1">
+                                {tab.breakdown && tab.breakdown.critical > 0 && (
+                                  <span class="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 text-[10px] font-bold text-white bg-red-600 rounded-full">
+                                    {tab.breakdown.critical}{' '}
+                                  </span>
+                                )}
+                                {tab.breakdown && tab.breakdown.warning > 0 && (
+                                  <span class="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 text-[10px] font-semibold text-amber-800 dark:text-slate-900 bg-amber-200 dark:bg-amber-400 rounded-full">
+                                    {tab.breakdown.warning}
+                                  </span>
+                                )}
+                              </span>
+                            );
+                          }
+                          return (
+                            <span class="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 text-[10px] font-semibold text-amber-800 dark:text-slate-900 bg-amber-200 dark:bg-amber-400 rounded-full">
+                              {total}
+                            </span>
+                          );
+                        })()}
+                      </span>
+                      <Show when={tab.badge === 'update'}>
+                        <span class="ml-1 flex items-center">
+                          <span class="sr-only">{t('shell.updateAvailable')}</span>
+                          <span
+                            aria-hidden="true"
+                            class="block h-2 w-2 rounded-full bg-red-500 animate-pulse"
+                          />
+                        </span>
+                      </Show>
+                      <Show when={tab.badge === 'pro' && !presentationPolicyHidesUpgradePrompts()}>
+                        <span class="ml-1.5 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-blue-700 dark:text-blue-300 bg-blue-100 dark:bg-blue-900/25 rounded-sm">
+                          Pro
+                        </span>
+                      </Show>
+                    </A>
+                  );
+                }}
+              </For>
+            </div>
+          </div>
+        </nav>
+      </Show>
+      </div>
+
+      <main
+        id="main"
+        tabindex="-1"
+        class={`tab-content mb-1 block sm:mb-2 ${
+          getNavigationActiveTab() === 'overview' ? '' : 'mt-4 rounded-lg border border-border bg-surface'
+        }`}
+      >
+        <div class={getNavigationActiveTab() === 'overview' ? '' : 'pulse-panel'}>
+          <Suspense fallback={<div class="p-6 text-sm text-muted">{t('shell.loadingView')}</div>}>
+            {props.children}
+          </Suspense>
+        </div>
+      </main>
+
+      <Show when={!kioskMode()}>
+        <MobileNavBar
+          activeTab={getActiveTabMobile}
+          primaryTabs={primaryTabs}
+          utilityTabs={utilityTabs}
+          getPrimaryHref={getPrimaryTargetRoute}
+          onPrimaryClick={handlePrimaryClick}
+          onUtilityClick={handleUtilityClick}
+        />
+      </Show>
+
+      <Show when={!kioskMode()}>
+        <footer class="pulse-footer px-2 py-2 text-xs leading-relaxed text-muted sm:px-4 sm:py-4">
+          <div class="text-center">
+            <span>Cerberus </span>
+            <Show
+              when={
+                !props.versionInfo()?.isDevelopment &&
+                !props.versionInfo()?.isSourceBuild &&
+                isReleaseVersion(props.versionInfo()?.version ?? '')
+              }
+              fallback={
+                <span class="inline-flex min-h-8 items-center break-all px-1 py-1 sm:min-h-9">
+                  {props.versionInfo()?.version || t('shell.footer.loading')}
+                </span>
+              }
+            >
+              <button
+                type="button"
+                onClick={() => openWhatsNewDialog()}
+                title={t('shell.footer.whatsNewTitle', {
+                  version: normalizeReleaseVersion(props.versionInfo()?.version),
+                })}
+                aria-label={t('shell.footer.whatsNewAria', {
+                  version: props.versionInfo()?.version ?? '',
+                })}
+                class="inline-flex min-h-8 items-center break-all rounded-sm px-1 py-1 text-blue-600 hover:underline focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500 dark:text-blue-400 sm:min-h-9"
+              >
+                {props.versionInfo()?.version}
+              </button>
+            </Show>
+            {props.versionInfo()?.isDevelopment && ` (${t('shell.footer.development')})`}
+            {props.versionInfo()?.isDocker && ' - Docker'}
+          </div>
+          <div class="mt-0.5 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-center sm:mt-1">
+            <Show when={props.lastUpdateText()}>
+              <>
+                <span>{t('shell.footer.updatedAt', { time: props.lastUpdateText() })}</span>
+                <Show when={isPro()}>
+                  <span aria-hidden="true">|</span>
+                </Show>
+              </>
+            </Show>
+            <Show when={isPro()}>
+              <a
+                href={`mailto:support@pulserelay.pro?subject=${encodeURIComponent(`Support Request - Cerberus ${props.versionInfo()?.version || ''}`)}`}
+                class="inline-flex min-h-8 items-center rounded-sm px-1 py-1 text-blue-600 hover:underline focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500 dark:text-blue-400 sm:min-h-9"
+              >
+                {t('shell.footer.getSupport')}
+              </a>
+            </Show>
+          </div>
+        </footer>
+      </Show>
+    </div>
+  );
+}

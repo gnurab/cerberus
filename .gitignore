@@ -1,0 +1,14 @@
+node_modules/
+frontend-modern/dist/
+frontend-modern/.dist-build-*/
+internal/api/frontend-modern/
+/cerberus
+/cerberus-agent
+/tmp/
+*.log
+.env
+*.enc
+*.pem
+*.key
+manage.json
+!contrib/examples/manage.json

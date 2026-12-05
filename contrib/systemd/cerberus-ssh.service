@@ -1,0 +1,9 @@
+[Unit]
+Description=Cerberus: read and change SSH keys on the host and in the containers
+# Started by cerberus-ssh.path for every request; never rate-limit that.
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/cerberus-ssh run
+TimeoutStartSec=120

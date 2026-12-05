@@ -1,0 +1,468 @@
+import { Index, Show, For } from 'solid-js';
+import type { Accessor } from 'solid-js';
+
+import type { WebhookTemplate } from '@/api/notifications';
+import {
+  ALERT_WEBHOOK_CANCEL_LABEL,
+  ALERT_WEBHOOK_CUSTOM_FIELDS_HELP,
+  ALERT_WEBHOOK_CUSTOM_FIELDS_PUSHHOVER_HELP,
+  ALERT_WEBHOOK_CUSTOM_FIELDS_REFERENCE,
+  ALERT_WEBHOOK_CUSTOM_FIELD_ADD_LABEL,
+  ALERT_WEBHOOK_CUSTOM_FIELD_KEY_PLACEHOLDER,
+  ALERT_WEBHOOK_CUSTOM_FIELD_REMOVE_LABEL,
+  ALERT_WEBHOOK_CUSTOM_FIELD_VALUE_PLACEHOLDER,
+  ALERT_WEBHOOK_ENABLE_LABEL,
+  ALERT_WEBHOOK_HEADER_ADD_LABEL,
+  ALERT_WEBHOOK_HEADER_HELP,
+  ALERT_WEBHOOK_HEADER_KEY_PLACEHOLDER,
+  ALERT_WEBHOOK_HEADER_REMOVE_LABEL,
+  ALERT_WEBHOOK_HEADER_VALUE_PLACEHOLDER,
+  ALERT_WEBHOOK_HEADERS_HELP_LABEL,
+  ALERT_WEBHOOK_MENTION_HELP_LABEL,
+  ALERT_WEBHOOK_PAYLOAD_HELP_LABEL,
+  ALERT_WEBHOOK_PAYLOAD_TEMPLATE_PLACEHOLDER,
+  ALERT_WEBHOOK_PAYLOAD_VARIABLES,
+  ALERT_WEBHOOK_RECEIVER_CHANGE_HELP,
+  ALERT_WEBHOOK_URL_HELP_PATH,
+  ALERT_WEBHOOK_URL_HELP_QUERY,
+  ALERT_WEBHOOK_URL_HELP_TEMPLATE_VARIABLE,
+  getAlertWebhookMentionHelpFromTemplates,
+  getAlertWebhookMentionPlaceholderFromTemplates,
+  getAlertWebhookNamePlaceholder,
+  getAlertWebhookServiceLabelFromTemplates,
+  getAlertWebhookServices,
+  getAlertWebhookSetupInstructionsTitle,
+  getAlertWebhookSubmitLabel,
+  getAlertWebhookTestLabel,
+  getAlertWebhookUrlPlaceholder,
+  hasAlertWebhookMentionSupportFromTemplates,
+} from '@/utils/alertWebhookPresentation';
+import {
+  formCheckbox,
+  formField,
+  formHelpText,
+  controlClass,
+  labelClass,
+} from '@/components/shared/Form';
+import { FormSelect } from '@/components/shared/FormSelect';
+import { FormTextarea } from '@/components/shared/FormTextarea';
+import { TagInput } from '@/components/shared/TagInput';
+
+import type { CustomFieldInput, HeaderInput, WebhookConfigFormData } from './useWebhookConfigState';
+import { DestinationSeveritySelect } from './DestinationSeveritySelect';
+import { t } from '@/i18n';
+
+type SetterLike<T> = (value: T | ((prev: T) => T)) => T;
+
+interface WebhookConfigFormProps {
+  editingId: Accessor<string | null>;
+  formData: Accessor<WebhookConfigFormData>;
+  setFormData: SetterLike<WebhookConfigFormData>;
+  templates: Accessor<WebhookTemplate[]>;
+  currentTemplate: Accessor<WebhookTemplate | undefined>;
+  showServiceDropdown: Accessor<boolean>;
+  setShowServiceDropdown: SetterLike<boolean>;
+  headerInputs: Accessor<HeaderInput[]>;
+  customFieldInputs: Accessor<CustomFieldInput[]>;
+  selectService: (service: string) => void;
+  updateHeaderInput: (index: number, patch: Partial<HeaderInput>) => void;
+  removeHeaderInput: (index: number) => void;
+  addHeaderInput: () => void;
+  updateCustomFieldInput: (index: number, patch: Partial<CustomFieldInput>) => void;
+  removeCustomFieldInput: (index: number) => void;
+  addCustomFieldInput: () => void;
+  cancelForm: () => void;
+  testWebhookForm: () => void;
+  saveWebhook: () => void;
+  testing?: string | null;
+  saving: Accessor<boolean>;
+  saveError: Accessor<string | null>;
+}
+
+const WEBHOOK_LABEL_CLASS = labelClass();
+const WEBHOOK_INPUT_CLASS = controlClass('px-2 py-1.5');
+const WEBHOOK_PAIR_INPUT_CLASS = controlClass('w-full flex-1 px-2 py-1.5 text-xs font-mono');
+const WEBHOOK_SECONDARY_BUTTON_CLASS =
+  'min-h-11 rounded-sm border border-border px-3 py-1.5 text-xs hover:bg-surface-hover focus:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-500 sm:min-h-0';
+
+export function WebhookConfigForm(props: WebhookConfigFormProps) {
+  const isTestingForm = () => props.testing === (props.editingId() || 'temp-new-webhook');
+
+  return (
+    <fieldset
+      class="min-w-0 space-y-4 border-0 p-0 text-sm"
+      disabled={props.saving()}
+      aria-busy={props.saving()}
+    >
+      <legend class="sr-only">{t('alertc.webhookConfiguration')}</legend>
+      <Show when={props.editingId()}>
+        <p class={formHelpText}>{ALERT_WEBHOOK_RECEIVER_CHANGE_HELP}</p>
+      </Show>
+      <div>
+        <div class="flex items-center justify-between mb-4">
+          <span class="text-sm font-medium text-base-content">{t('alertc.serviceType')}</span>
+          <button
+            type="button"
+            aria-expanded={props.showServiceDropdown()}
+            onClick={() => props.setShowServiceDropdown((open) => !open)}
+            class="min-h-11 rounded-xs text-sm text-blue-600 hover:text-blue-700 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-500 sm:min-h-0 dark:text-blue-400"
+          >
+            {getAlertWebhookServiceLabelFromTemplates(props.formData().service, props.templates())}{' '}
+            →
+          </button>
+        </div>
+
+        <Show when={props.showServiceDropdown()}>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-2 border border-border px-3 py-2 mb-3 text-xs">
+            <For each={getAlertWebhookServices(props.templates())}>
+              {(service) => (
+                <button
+                  type="button"
+                  aria-pressed={props.formData().service === service.id}
+                  onClick={() => props.selectService(service.id)}
+                  class={`min-h-11 rounded-sm px-2 py-1.5 text-left border transition-colors text-xs focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-500 sm:min-h-0 ${
+                    props.formData().service === service.id
+                      ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/25'
+                      : 'border-border hover:bg-surface-hover'
+                  }`}
+                >
+                  <div class="font-medium text-xs text-base-content">{service.label}</div>
+                  <div class="text-[11px] text-muted mt-1">{service.description}</div>
+                </button>
+              )}
+            </For>
+          </div>
+        </Show>
+
+        <Show when={props.currentTemplate()?.instructions}>
+          <div class="mb-3 border-l-2 border-blue-300 pl-3 text-xs leading-relaxed text-blue-800 dark:border-blue-700 dark:text-blue-200">
+            <h4 class="text-sm font-medium text-blue-900 dark:text-blue-100 mb-2">
+              {getAlertWebhookSetupInstructionsTitle()}
+            </h4>
+            <p class="whitespace-pre-line break-words">{props.currentTemplate()!.instructions}</p>
+          </div>
+        </Show>
+      </div>
+
+      <div class="grid w-full grid-cols-1 gap-3 md:grid-cols-2">
+        <div class={formField}>
+          <label for="alert-webhook-name" class={WEBHOOK_LABEL_CLASS}>
+            {t('proxceph.name')}
+          </label>
+          <input
+            id="alert-webhook-name"
+            type="text"
+            value={props.formData().name}
+            onInput={(e) => props.setFormData((prev) => ({ ...prev, name: e.currentTarget.value }))}
+            placeholder={getAlertWebhookNamePlaceholder(props.currentTemplate()?.name)}
+            class={WEBHOOK_INPUT_CLASS}
+          />
+        </div>
+
+        <FormSelect
+          id="alert-webhook-http-method"
+          label={t('alertc.httpMethod')}
+          value={props.formData().method}
+          onChange={(e) =>
+            props.setFormData((prev) => ({ ...prev, method: e.currentTarget.value }))
+          }
+          selectBaseClass={controlClass('px-2 py-1.5 pr-8 appearance-none')}
+        >
+          <option value="POST">POST</option>
+          <option value="PUT">PUT</option>
+          <option value="PATCH">PATCH</option>
+        </FormSelect>
+      </div>
+
+      <div class={formField}>
+        <label for="alert-webhook-url" class={WEBHOOK_LABEL_CLASS}>
+          Webhook URL
+        </label>
+        <input
+          id="alert-webhook-url"
+          type="url"
+          value={props.formData().url}
+          onInput={(e) => props.setFormData((prev) => ({ ...prev, url: e.currentTarget.value }))}
+          placeholder={getAlertWebhookUrlPlaceholder(props.currentTemplate()?.urlPattern)}
+          class={controlClass('px-2 py-1.5 font-mono')}
+        />
+        <p class={formHelpText + ' mt-1'}>
+          {t('alertc.urlHelpPre')}{' '}
+          <code class="font-mono text-[11px] text-muted">
+            {ALERT_WEBHOOK_URL_HELP_TEMPLATE_VARIABLE}
+          </code>
+          {t('alertc.urlHelpUse')} <code class="font-mono text-[11px] text-muted">{ALERT_WEBHOOK_URL_HELP_PATH}</code>{' '}
+          {t('alertc.urlHelpOr')}{' '}
+          <code class="font-mono text-[11px] text-muted">{ALERT_WEBHOOK_URL_HELP_QUERY}</code>{' '}
+          {t('alertc.urlHelpPost')}
+        </p>
+      </div>
+
+      <div class="space-y-2 border-t border-border pt-3">
+        <DestinationSeveritySelect
+          id="alert-webhook-minimum-severity"
+          value={props.formData().minimumSeverity ?? 'all'}
+          compact
+          onChange={(minimumSeverity) =>
+            props.setFormData((prev) => ({ ...prev, minimumSeverity }))
+          }
+        />
+      </div>
+
+      <div class="space-y-2 border-t border-border pt-3">
+        <div>
+          <div class={WEBHOOK_LABEL_CLASS}>{t('alertc.tagRouting')}</div>
+          <p class={formHelpText + ' mt-1'}>
+            {t('alertc.tagRoutingHelpWebhook')}
+          </p>
+        </div>
+        <TagInput
+          tags={props.formData().tagFilter ?? []}
+          label={t('alertc.tagRouting')}
+          onChange={(tagFilter) => props.setFormData((prev) => ({ ...prev, tagFilter }))}
+          placeholder={t('alertc.addResourceTag')}
+        />
+        <Show when={(props.formData().tagFilter?.length ?? 0) > 1}>
+          <FormSelect
+            id="alert-webhook-tag-mode"
+            label={t('alertc.tagMatching')}
+            value={props.formData().tagFilterMode === 'any' ? 'any' : 'all'}
+            onChange={(event) =>
+              props.setFormData((prev) => ({
+                ...prev,
+                tagFilterMode: event.currentTarget.value === 'any' ? 'any' : 'all',
+              }))
+            }
+            selectBaseClass={WEBHOOK_INPUT_CLASS}
+          >
+            <option value="all">{t('alertc.matchAllTags')}</option>
+            <option value="any">{t('alertc.matchAnyTag')}</option>
+          </FormSelect>
+        </Show>
+      </div>
+
+      <Show
+        when={hasAlertWebhookMentionSupportFromTemplates(
+          props.formData().service,
+          props.templates(),
+        )}
+      >
+        <div class={formField}>
+          <label for="alert-webhook-mention" class={labelClass('flex items-center gap-2')}>
+            {t('alertc.mention')}
+            <span class="text-xs text-muted">{ALERT_WEBHOOK_MENTION_HELP_LABEL}</span>
+          </label>
+          <input
+            id="alert-webhook-mention"
+            type="text"
+            value={props.formData().mention || ''}
+            onInput={(e) =>
+              props.setFormData((prev) => ({ ...prev, mention: e.currentTarget.value }))
+            }
+            placeholder={getAlertWebhookMentionPlaceholderFromTemplates(
+              props.formData().service,
+              props.templates(),
+            )}
+            class={WEBHOOK_INPUT_CLASS}
+          />
+          <Show
+            when={getAlertWebhookMentionHelpFromTemplates(
+              props.formData().service,
+              props.templates(),
+            )}
+          >
+            <p class={formHelpText + ' mt-1'}>
+              {getAlertWebhookMentionHelpFromTemplates(props.formData().service, props.templates())}
+            </p>
+          </Show>
+        </div>
+      </Show>
+
+      <Show when={props.formData().service === 'generic'}>
+        <FormTextarea
+          label={
+            <>
+              {t('alertc.customPayloadTemplate')}
+              <span class="text-xs text-muted">{ALERT_WEBHOOK_PAYLOAD_HELP_LABEL}</span>
+            </>
+          }
+          labelClass="flex items-center gap-2"
+          value={props.formData().payloadTemplate || ''}
+          onInput={(e) =>
+            props.setFormData((prev) => ({
+              ...prev,
+              payloadTemplate: e.currentTarget.value,
+            }))
+          }
+          placeholder={ALERT_WEBHOOK_PAYLOAD_TEMPLATE_PLACEHOLDER}
+          rows={8}
+          textareaBaseClass={controlClass('px-2 py-1.5 text-xs font-mono min-h-[160px]')}
+          help={
+            <>
+              {t('alertc.availableVariables')} {ALERT_WEBHOOK_PAYLOAD_VARIABLES}
+            </>
+          }
+          helpClass="mt-1"
+        />
+      </Show>
+
+      <Show when={props.customFieldInputs().length > 0 || props.formData().service === 'pushover'}>
+        <div class={formField}>
+          <span class={labelClass('flex items-center gap-2')}>
+            {t('alertc.customFields')}
+            <span class="text-xs text-muted">
+              {ALERT_WEBHOOK_CUSTOM_FIELDS_HELP}{' '}
+              <code class="font-mono text-[11px] text-muted">
+                {ALERT_WEBHOOK_CUSTOM_FIELDS_REFERENCE}
+              </code>{' '}
+              in templates
+            </span>
+          </span>
+          <div class="space-y-2 text-xs">
+            <Index each={props.customFieldInputs()}>
+              {(field, index) => (
+                <div class="flex flex-col gap-2 text-xs sm:flex-row">
+                  <div class="flex flex-1 flex-col gap-1">
+                    <Show when={field().label}>
+                      <span class="text-[11px] text-muted">{field().label}</span>
+                    </Show>
+                    <input
+                      type="text"
+                      value={field().key}
+                      disabled={field().required}
+                      onInput={(e) =>
+                        props.updateCustomFieldInput(index, { key: e.currentTarget.value })
+                      }
+                      placeholder={ALERT_WEBHOOK_CUSTOM_FIELD_KEY_PLACEHOLDER}
+                      aria-label={t('alertc.customFieldKeyAria', { index: index + 1 })}
+                      class={WEBHOOK_PAIR_INPUT_CLASS}
+                    />
+                  </div>
+                  <input
+                    type="text"
+                    value={field().value}
+                    onInput={(e) =>
+                      props.updateCustomFieldInput(index, { value: e.currentTarget.value })
+                    }
+                    placeholder={
+                      field().placeholder || ALERT_WEBHOOK_CUSTOM_FIELD_VALUE_PLACEHOLDER
+                    }
+                    aria-label={t('alertc.customFieldValueAria', { index: index + 1 })}
+                    class={WEBHOOK_PAIR_INPUT_CLASS}
+                  />
+                  <Show when={!field().required}>
+                    <button
+                      type="button"
+                      onClick={() => props.removeCustomFieldInput(index)}
+                      class="min-h-11 self-end rounded-sm px-2 py-1 text-xs text-red-600 hover:underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-500 sm:min-h-0 dark:text-red-400"
+                    >
+                      {ALERT_WEBHOOK_CUSTOM_FIELD_REMOVE_LABEL}
+                    </button>
+                  </Show>
+                </div>
+              )}
+            </Index>
+            <button
+              type="button"
+              onClick={props.addCustomFieldInput}
+              class="min-h-11 w-full rounded-sm border border-dashed border-border px-2 py-1 text-xs hover:bg-surface-hover focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-500 sm:min-h-0"
+            >
+              {ALERT_WEBHOOK_CUSTOM_FIELD_ADD_LABEL}
+            </button>
+          </div>
+          <p class="mt-2 text-xs text-muted">{ALERT_WEBHOOK_CUSTOM_FIELDS_PUSHHOVER_HELP}</p>
+        </div>
+      </Show>
+
+      <div class={formField}>
+        <span class={labelClass('flex items-center gap-2')}>
+          {t('alertc.customHeaders')}
+          <span class="text-xs text-muted">{ALERT_WEBHOOK_HEADERS_HELP_LABEL}</span>
+        </span>
+        <div class="space-y-2 text-xs">
+          <Index each={props.headerInputs()}>
+            {(header, index) => (
+              <div class="flex flex-col gap-2 text-xs sm:flex-row">
+                <input
+                  type="text"
+                  value={header().key}
+                  onInput={(e) => props.updateHeaderInput(index, { key: e.currentTarget.value })}
+                  placeholder={ALERT_WEBHOOK_HEADER_KEY_PLACEHOLDER}
+                  aria-label={t('alertc.customHeaderNameAria', { index: index + 1 })}
+                  class={WEBHOOK_PAIR_INPUT_CLASS}
+                />
+                <input
+                  type="text"
+                  value={header().value}
+                  onInput={(e) => props.updateHeaderInput(index, { value: e.currentTarget.value })}
+                  placeholder={ALERT_WEBHOOK_HEADER_VALUE_PLACEHOLDER}
+                  aria-label={t('alertc.customHeaderValueAria', { index: index + 1 })}
+                  class={WEBHOOK_PAIR_INPUT_CLASS}
+                />
+                <button
+                  type="button"
+                  onClick={() => props.removeHeaderInput(index)}
+                  class="min-h-11 self-end rounded-sm px-2 py-1 text-xs text-red-600 hover:underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-500 sm:min-h-0 dark:text-red-400"
+                >
+                  {ALERT_WEBHOOK_HEADER_REMOVE_LABEL}
+                </button>
+              </div>
+            )}
+          </Index>
+          <button
+            type="button"
+            onClick={props.addHeaderInput}
+            class="min-h-11 w-full rounded-sm border border-dashed border-border px-2 py-1 text-xs hover:bg-surface-hover focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-500 sm:min-h-0"
+          >
+            {ALERT_WEBHOOK_HEADER_ADD_LABEL}
+          </button>
+        </div>
+        <p class="mt-2 text-xs text-muted">{ALERT_WEBHOOK_HEADER_HELP}</p>
+      </div>
+
+      <div>
+        <label class="flex items-center gap-2 text-sm text-base-content">
+          <input
+            type="checkbox"
+            checked={props.formData().enabled}
+            onChange={(e) =>
+              props.setFormData((prev) => ({ ...prev, enabled: e.currentTarget.checked }))
+            }
+            class={formCheckbox}
+          />
+          <span>{ALERT_WEBHOOK_ENABLE_LABEL}</span>
+        </label>
+      </div>
+
+      <Show when={props.saveError()}>
+        <p role="alert" class="text-sm text-red-700 dark:text-red-300">
+          {props.saveError()}
+        </p>
+      </Show>
+
+      <div class="flex justify-end gap-2 text-xs">
+        <button type="button" onClick={props.cancelForm} class={WEBHOOK_SECONDARY_BUTTON_CLASS}>
+          {ALERT_WEBHOOK_CANCEL_LABEL}
+        </button>
+        <Show when={props.formData().url && props.formData().name}>
+          <button
+            type="button"
+            onClick={props.testWebhookForm}
+            disabled={isTestingForm()}
+            class={WEBHOOK_SECONDARY_BUTTON_CLASS}
+          >
+            {getAlertWebhookTestLabel(isTestingForm(), true)}
+          </button>
+        </Show>
+        <button
+          type="button"
+          onClick={props.saveWebhook}
+          disabled={props.saving() || !props.formData().name || !props.formData().url}
+          class="min-h-11 rounded-sm bg-blue-600 px-3 py-1.5 text-xs text-white hover:bg-blue-700 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-500 disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-0"
+        >
+          {props.saving() ? t('alertc.saving') : getAlertWebhookSubmitLabel(Boolean(props.editingId()))}
+        </button>
+      </div>
+    </fieldset>
+  );
+}

@@ -1,0 +1,310 @@
+import { cleanup, fireEvent, render, screen } from '@solidjs/testing-library';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AlertCooldownSection } from './AlertCooldownSection';
+import { AlertDeliveryRoutingSection } from './AlertDeliveryRoutingSection';
+import { AlertEscalationSection } from './AlertEscalationSection';
+import { AlertGroupingSection } from './AlertGroupingSection';
+import { AlertQuietHoursSection } from './AlertQuietHoursSection';
+import { AlertRecoverySection } from './AlertRecoverySection';
+import { AlertScheduleSummarySection } from './AlertScheduleSummarySection';
+import type { CooldownConfig, EscalationConfig, GroupingConfig, QuietHoursConfig } from './types';
+
+function makeQuietHours(overrides: Partial<QuietHoursConfig> = {}): QuietHoursConfig {
+  return {
+    enabled: true,
+    start: '22:00',
+    end: '07:00',
+    timezone: 'UTC',
+    days: {
+      monday: true,
+      tuesday: true,
+      wednesday: true,
+      thursday: true,
+      friday: true,
+      saturday: false,
+      sunday: false,
+    },
+    suppress: {
+      performance: true,
+      storage: true,
+      offline: false,
+    },
+    ...overrides,
+  };
+}
+
+describe('Alert schedule sections', () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  it('associates visible labels with quiet-hours controls', () => {
+    render(() => (
+      <AlertQuietHoursSection
+        quietHours={makeQuietHours()}
+        quietHourSuppressOptions={[
+          { key: 'performance', label: 'Performance', description: 'CPU and memory alerts' },
+          { key: 'storage', label: 'Storage', description: 'Disk alerts' },
+          { key: 'offline', label: 'Offline', description: 'Connectivity alerts' },
+        ]}
+        weekdaysOnly={true}
+        weekendsOnly={false}
+        setQuietHoursEnabled={vi.fn()}
+        setQuietHoursStart={vi.fn()}
+        setQuietHoursEnd={vi.fn()}
+        setQuietHoursTimezone={vi.fn()}
+        toggleQuietDay={vi.fn()}
+        setQuietSuppressCategory={vi.fn()}
+      />
+    ));
+
+    expect(screen.getByRole('button', { name: 'Quiet hours Enabled' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    expect(screen.getByLabelText('Start time')).toHaveAttribute('type', 'time');
+    expect(screen.getByLabelText('End time')).toHaveAttribute('type', 'time');
+    const timezoneSelect = screen.getByRole('combobox', { name: 'Timezone' });
+    expect(timezoneSelect).toBeInTheDocument();
+    expect(timezoneSelect.closest('.sm\\:col-span-2')).not.toBeNull();
+    const performanceCard = screen.getByText('Performance').closest('label');
+    expect(performanceCard).toHaveClass('w-full', 'focus-within:ring-2', 'dark:bg-blue-900/25');
+    expect(performanceCard).not.toHaveClass('dark:bg-blue-500');
+    expect(performanceCard?.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
+    const mondayButton = screen.getByRole('button', { name: 'Monday' });
+    expect(mondayButton).toHaveAttribute('aria-pressed', 'true');
+    expect(mondayButton).toHaveClass('min-h-11', 'sm:min-h-0', 'focus-visible:ring-2');
+    expect(screen.getByRole('button', { name: 'Saturday' })).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    );
+  });
+
+  it('associates visible labels with cooldown controls', () => {
+    const cooldown: CooldownConfig = { enabled: true, minutes: 30, maxAlerts: 3 };
+
+    render(() => (
+      <AlertCooldownSection
+        cooldown={cooldown}
+        setCooldownEnabled={vi.fn()}
+        setCooldownMinutes={vi.fn()}
+        setCooldownMaxAlerts={vi.fn()}
+      />
+    ));
+
+    expect(screen.getByRole('button', { name: 'Alert cooldown Enabled' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    expect(screen.getByRole('spinbutton', { name: 'Cooldown period' })).toBeInTheDocument();
+    expect(screen.getByRole('spinbutton', { name: 'Max alerts / hour' })).toBeInTheDocument();
+  });
+
+  it('associates visible labels with grouping controls and updates live on slider input', () => {
+    const grouping: GroupingConfig = { enabled: true, window: 10, byNode: true, byGuest: false };
+    const setGroupingWindow = vi.fn();
+
+    render(() => (
+      <AlertGroupingSection
+        grouping={grouping}
+        setGroupingEnabled={vi.fn()}
+        setGroupingWindow={setGroupingWindow}
+        setGroupingByNode={vi.fn()}
+        setGroupingByGuest={vi.fn()}
+      />
+    ));
+
+    expect(screen.getByRole('button', { name: 'Smart grouping Enabled' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    const slider = screen.getByRole('slider', { name: 'Grouping window' });
+    expect(slider).toHaveAttribute('aria-valuetext', '10 minutes');
+    fireEvent.input(slider, { target: { value: '15' } });
+    expect(setGroupingWindow).toHaveBeenCalledWith('15');
+    const byNode = screen.getByRole('checkbox', { name: 'By node' });
+    expect(byNode).toBeInTheDocument();
+    const byNodeCard = byNode.closest('label');
+    expect(byNodeCard).toHaveClass('cursor-pointer', 'focus-within:ring-2');
+    expect(byNodeCard?.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
+    expect(screen.getByRole('checkbox', { name: 'By workload' })).toBeInTheDocument();
+  });
+
+  it('associates visible labels with escalation controls', () => {
+    const escalation: EscalationConfig = {
+      enabled: true,
+      levels: [{ after: 15, notify: 'email', destinationIds: ['email'] }],
+      repeatCritical: true,
+      repeatEvery: 30,
+    };
+
+    render(() => (
+      <AlertEscalationSection
+        escalation={escalation}
+        setEscalationEnabled={vi.fn()}
+        setEscalationAfter={vi.fn()}
+        setEscalationNotify={vi.fn()}
+        destinations={[
+          { id: 'email', label: 'Email', kind: 'email', enabled: true },
+          { id: 'apprise', label: 'Apprise', kind: 'apprise', enabled: false },
+        ]}
+        setEscalationDestinationIds={vi.fn()}
+        setEscalationRepeatCritical={vi.fn()}
+        setEscalationRepeatEvery={vi.fn()}
+        removeEscalationLevel={vi.fn()}
+        addEscalationLevel={vi.fn()}
+      />
+    ));
+
+    expect(screen.getByRole('button', { name: 'Alert escalation Enabled' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    expect(screen.getByRole('spinbutton', { name: 'After' })).toBeInTheDocument();
+    expect(screen.getByRole('group', { name: 'Notify' })).toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: 'Email' })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: /Apprise/ })).not.toBeChecked();
+    expect(
+      screen.getByRole('button', { name: 'Repeat critical escalation until acknowledged' }),
+    ).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('spinbutton', { name: 'Repeat every' })).toHaveValue(30);
+    const removeButton = screen.getByRole('button', { name: 'Remove escalation level' });
+    expect(removeButton).toHaveClass('min-h-11', 'min-w-11', 'sm:min-h-0', 'sm:min-w-0');
+    expect(removeButton.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
+    const addButton = screen.getByRole('button', { name: 'Add Escalation Level' });
+    expect(addButton).toHaveClass('min-h-11', 'sm:min-h-0');
+    expect(addButton.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
+  });
+
+  it('associates the initial delivery selector and exposes every destination type', () => {
+    render(() => (
+      <AlertDeliveryRoutingSection initialNotify="webhook" setInitialNotifyTarget={vi.fn()} />
+    ));
+
+    expect(screen.getByRole('combobox', { name: 'Send initial alerts to' })).toHaveValue('webhook');
+    expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual([
+      'All channels',
+      'Email',
+      'Webhooks',
+      'Apprise',
+    ]);
+  });
+
+  it('associates the visible recovery heading with its status toggle', () => {
+    render(() => (
+      <AlertRecoverySection notifyOnResolve={false} setNotifyOnResolveEnabled={vi.fn()} />
+    ));
+
+    expect(screen.getByRole('button', { name: 'Recovery notifications Disabled' })).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    );
+  });
+
+  it('preserves unlisted IANA timezones and surfaces inline quiet-hours validation errors', () => {
+    render(() => (
+      <AlertQuietHoursSection
+        quietHours={makeQuietHours({ timezone: 'America/Detroit', start: '' })}
+        quietHourSuppressOptions={[
+          { key: 'performance', label: 'Performance', description: 'CPU and memory alerts' },
+        ]}
+        weekdaysOnly={true}
+        weekendsOnly={false}
+        setQuietHoursEnabled={vi.fn()}
+        setQuietHoursStart={vi.fn()}
+        setQuietHoursEnd={vi.fn()}
+        setQuietHoursTimezone={vi.fn()}
+        toggleQuietDay={vi.fn()}
+        setQuietSuppressCategory={vi.fn()}
+      />
+    ));
+
+    const timezoneSelect = screen.getByRole('combobox', { name: 'Timezone' }) as HTMLSelectElement;
+    expect(timezoneSelect.value).toBe('America/Detroit');
+    expect(screen.getByRole('option', { name: 'America/Detroit' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Start time')).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByLabelText('End time')).not.toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Start and end times are required for quiet hours.',
+    );
+  });
+
+  it('preserves the lg summary span and reports incomplete quiet hours truthfully', () => {
+    const { container } = render(() => (
+      <AlertScheduleSummarySection
+        quietHours={makeQuietHours({
+          days: {
+            monday: false,
+            tuesday: false,
+            wednesday: false,
+            thursday: false,
+            friday: false,
+            saturday: false,
+            sunday: false,
+          },
+        })}
+        cooldown={{ enabled: true, minutes: 30, maxAlerts: 3 }}
+        grouping={{ enabled: true, window: 5, byNode: true, byGuest: false }}
+        initialNotify="all"
+        notifyOnResolve={true}
+        escalation={{ enabled: false, levels: [], repeatCritical: false, repeatEvery: 30 }}
+        quietHourSuppressOptions={[
+          { key: 'performance', label: 'Performance', description: 'CPU and memory alerts' },
+        ]}
+      />
+    ));
+
+    const panel = container.querySelector('.lg\\:col-span-2');
+    expect(panel).not.toBeNull();
+    expect(container.querySelector('.xl\\:col-span-2')).toBeNull();
+    expect(screen.getByText(/Quiet hours incomplete/)).toHaveTextContent(
+      'Select at least one quiet day, or disable quiet hours.',
+    );
+    expect(screen.queryByText(/Quiet hours active from/)).not.toBeInTheDocument();
+  });
+
+  it('applies dark-mode contrast, focus rings, and 44px mobile targets to escalation and grouping controls', () => {
+    render(() => (
+      <>
+        <AlertEscalationSection
+          escalation={{
+            enabled: true,
+            levels: [{ after: 15, notify: 'all', destinationIds: ['email'] }],
+            repeatCritical: false,
+            repeatEvery: 30,
+          }}
+          setEscalationEnabled={vi.fn()}
+          setEscalationAfter={vi.fn()}
+          setEscalationNotify={vi.fn()}
+          destinations={[{ id: 'email', label: 'Email', kind: 'email', enabled: true }]}
+          setEscalationDestinationIds={vi.fn()}
+          setEscalationRepeatCritical={vi.fn()}
+          setEscalationRepeatEvery={vi.fn()}
+          removeEscalationLevel={vi.fn()}
+          addEscalationLevel={vi.fn()}
+        />
+        <AlertGroupingSection
+          grouping={{ enabled: true, window: 5, byNode: true, byGuest: false }}
+          setGroupingEnabled={vi.fn()}
+          setGroupingWindow={vi.fn()}
+          setGroupingByNode={vi.fn()}
+          setGroupingByGuest={vi.fn()}
+        />
+      </>
+    ));
+
+    const removeButton = screen.getByRole('button', { name: 'Remove escalation level' });
+    expect(removeButton).toHaveClass('text-red-600', 'dark:text-red-400');
+
+    const emailCheckbox = screen.getByRole('checkbox', { name: 'Email' });
+    expect(emailCheckbox).toHaveClass('focus-visible:ring-2', 'focus-visible:ring-blue-500');
+    expect(emailCheckbox.closest('label')).toHaveClass(
+      'min-h-11',
+      'sm:min-h-0',
+      'focus-within:ring-2',
+    );
+
+    const slider = screen.getByRole('slider', { name: 'Grouping window' });
+    expect(slider).toHaveClass('min-h-11', 'sm:min-h-0', 'focus-visible:outline-blue-500');
+  });
+});

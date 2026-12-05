@@ -1,0 +1,618 @@
+#!/usr/bin/env python3
+"""SSH keys of this server and its containers, for the Cerberus panel.
+
+Cerberus (unprivileged) only drops small request files into QUEUE and reads
+STATUS. This program runs as root from cerberus-ssh.path/.service, looks into
+the host and every running container, and adds or removes keys.
+
+Rules it keeps, whatever a request says:
+  * request files are untrusted input: every field is checked again here
+  * inside a machine, files are read and written AS THE USER they belong to,
+    so a user cannot aim this program at somebody else's files with a symlink
+  * the host itself is read-only unless /etc/cerberus-ssh.json says
+    {"hostWrite": true}; that file is root's, Cerberus cannot change it
+  * on the host, Proxmox' own key is never removed and neither is a user's
+    last remaining key (that would lock everybody out)
+
+By hand:
+  cerberus-ssh scan      refresh the status file
+  cerberus-ssh status    print it
+  cerberus-ssh run       work through the queue (what the service does)
+"""
+import base64
+import binascii
+import fcntl
+import glob
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+E = os.environ.get
+QUEUE = E("CERBERUS_SSH_QUEUE", "/etc/cerberus/ssh-queue")
+STATE_DIR = E("CERBERUS_SSH_STATE", "/var/lib/cerberus-ssh")
+CONFIG = E("CERBERUS_SSH_CONFIG", "/etc/cerberus-ssh.json")
+PVE_DIR = E("CERBERUS_SSH_PVE", "/etc/pve")
+STATUS = os.path.join(STATE_DIR, "status.json")
+LOCK = os.path.join(STATE_DIR, "lock")
+PANEL_GROUP = "cerberus"
+
+TARGET_RE = re.compile(r"^(?:host|lxc/([1-9][0-9]{2,8}))$")
+USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
+FPR_RE = re.compile(r"^SHA256:[A-Za-z0-9+/]{43}$")
+ID_RE = re.compile(r"^[0-9a-f]{16}$")
+KEY_TYPE_RE = re.compile(
+    r"^(ssh-ed25519|ssh-rsa|ssh-dss|ecdsa-sha2-nistp(256|384|521)"
+    r"|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com)$")
+KEY_FILES = ("authorized_keys", "authorized_keys2")
+GUEST_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+# Runs inside a machine as root. Prints who can log in, their key files and how
+# sshd is set up. File content is prefixed with "|" so it cannot fake a marker.
+READ_SCRIPT = r'''
+as() { u="$1"; shift; if [ "$u" = root ]; then "$@"; else runuser -u "$u" -- "$@"; fi; }
+have_runuser=0; command -v runuser >/dev/null 2>&1 && have_runuser=1
+echo "@@RUNUSER $have_runuser"
+command -v ssh-keygen >/dev/null 2>&1 && echo "@@KEYGEN"
+getent passwd | while IFS=: read -r name _ uid _ _ home shell; do
+  case "$uid" in ''|*[!0-9]*) continue;; esac
+  if [ "$uid" -ne 0 ]; then { [ "$uid" -ge 1000 ] && [ "$uid" -lt 60000 ]; } || continue; fi
+  case "$shell" in */nologin|*/false|*/sync|*/halt|*/shutdown|'') continue;; esac
+  [ -d "$home" ] || continue
+  echo "@@USER $name $uid $home"
+  [ "$name" = root ] || [ "$have_runuser" = 1 ] || continue
+  for f in authorized_keys authorized_keys2; do
+    p="$home/.ssh/$f"
+    if as "$name" test -f "$p" 2>/dev/null; then
+      echo "@@FILE $f"; as "$name" head -c 200000 "$p" 2>/dev/null | sed 's/^/|/'; echo; echo "@@END"
+    fi
+  done
+  for p in "$home"/.ssh/*.pub; do
+    [ -e "$p" ] || continue
+    if as "$name" test -f "$p" 2>/dev/null; then
+      echo "@@PUB ${p##*/}"; as "$name" head -c 20000 "$p" 2>/dev/null | sed 's/^/|/'; echo; echo "@@END"
+    fi
+  done
+done
+for k in /etc/ssh/ssh_host_*_key.pub; do [ -f "$k" ] && echo "@@HOSTKEY $(head -c 4000 "$k" | head -n 1)"; done
+sshd -T 2>/dev/null | grep -E '^(port|permitrootlogin|passwordauthentication|pubkeyauthentication) ' | sed 's/^/@@SSHD /'
+exit 0
+'''
+
+# $1 user, $2 file name. Prints the file as that user (empty if there is none).
+CAT_SCRIPT = r'''
+set -eu
+u="$1"
+line=$(getent passwd "$u") || exit 3
+home=$(printf '%s' "$line" | cut -d: -f6)
+[ -n "$home" ] && [ -d "$home" ] || exit 3
+as() { if [ "$u" = root ]; then "$@"; else runuser -u "$u" -- "$@"; fi; }
+as sh -c 'f="$1/.ssh/$2"; [ -f "$f" ] || exit 0; head -c 200000 "$f"' sh "$home" "$2"
+'''
+
+# $1 user, $2 file name; the new content comes on stdin. Written as that user:
+# first into a file next to it, then moved in (or copied through, where the
+# name is a link, as root's is on a Proxmox host). The previous content stays
+# next to it as <name>.cerberus-vorher.
+WRITE_SCRIPT = r'''
+set -eu
+u="$1"
+line=$(getent passwd "$u") || exit 3
+home=$(printf '%s' "$line" | cut -d: -f6)
+[ -n "$home" ] && [ -d "$home" ] || exit 3
+as() { if [ "$u" = root ]; then "$@"; else runuser -u "$u" -- "$@"; fi; }
+as sh -c '
+  set -eu; umask 077
+  d="$1/.ssh"; f="$d/$2"; t="$d/.$2.cerberus-neu"
+  [ -d "$d" ] || mkdir -p "$d"
+  cat > "$t"
+  if [ -f "$f" ]; then cat "$f" > "$f.cerberus-vorher" 2>/dev/null || true; fi
+  if [ -L "$f" ]; then cat "$t" > "$f"; rm -f "$t"; else mv -f "$t" "$f"; fi
+' sh "$home" "$2"
+'''
+
+# $1 user, $2 comment. Creates ~/.ssh/id_ed25519 as that user unless it exists.
+KEYGEN_SCRIPT = r'''
+set -eu
+u="$1"
+line=$(getent passwd "$u") || exit 3
+home=$(printf '%s' "$line" | cut -d: -f6)
+[ -n "$home" ] && [ -d "$home" ] || exit 3
+as() { if [ "$u" = root ]; then "$@"; else runuser -u "$u" -- "$@"; fi; }
+as sh -c '
+  set -eu; umask 077
+  d="$1/.ssh"; [ -d "$d" ] || mkdir -p "$d"
+  if [ -e "$d/id_ed25519" ] || [ -e "$d/id_ed25519.pub" ]; then exit 5; fi
+  ssh-keygen -q -t ed25519 -N "" -C "$2" -f "$d/id_ed25519"
+' sh "$home" "$2"
+'''
+
+
+class Refused(Exception):
+    """A request that is not carried out; the text is shown in the panel."""
+
+
+def log(msg):
+    print(msg, flush=True)
+
+
+def host_write():
+    try:
+        with open(CONFIG) as f:
+            return json.load(f).get("hostWrite") is True
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+# ---------- keys ----------
+
+def _string(blob, at):
+    if at + 4 > len(blob):
+        raise ValueError
+    n = int.from_bytes(blob[at:at + 4], "big")
+    if at + 4 + n > len(blob):
+        raise ValueError
+    return blob[at + 4:at + 4 + n], at + 4 + n
+
+
+def parse_key(line):
+    """One authorized_keys / .pub line -> dict, or None if it is not a key."""
+    s = line.strip()
+    if not s or s.startswith("#") or len(s) > 20000:
+        return None
+    options = ""
+    first = s.split(None, 1)[0]
+    if not KEY_TYPE_RE.match(first):
+        # options come first; they may hold quoted text with blanks in it
+        quoted, i = False, 0
+        while i < len(s):
+            c = s[i]
+            if c == "\\" and quoted and i + 1 < len(s):
+                i += 2
+                continue
+            if c == '"':
+                quoted = not quoted
+            elif c in " \t" and not quoted:
+                break
+            i += 1
+        options, s = s[:i], s[i:].strip()
+    parts = s.split(None, 2)
+    if len(parts) < 2 or not KEY_TYPE_RE.match(parts[0]):
+        return None
+    try:
+        blob = base64.b64decode(parts[1], validate=True)
+        name, at = _string(blob, 0)
+        if name.decode("ascii") != parts[0]:
+            return None
+        bits = 0
+        if parts[0] == "ssh-rsa":
+            _, at = _string(blob, at)
+            n, _ = _string(blob, at)
+            bits = int.from_bytes(n, "big").bit_length()
+    except (ValueError, binascii.Error, UnicodeDecodeError):
+        return None
+    comment = parts[2].strip() if len(parts) > 2 else ""
+    comment = "".join(ch for ch in comment if ch.isprintable())[:200]
+    return {
+        "type": parts[0],
+        "bits": bits,
+        "fingerprint": "SHA256:" + base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("="),
+        "comment": comment,
+        "options": options[:500],
+        "key": parts[0] + " " + parts[1],
+        "weak": parts[0] == "ssh-dss" or (parts[0] == "ssh-rsa" and bits < 2048),
+    }
+
+
+# ---------- machines ----------
+
+def conf_value(text, key):
+    m = re.search(r"^%s:\s*(.+)$" % re.escape(key), text, re.M)
+    return m.group(1).strip() if m else ""
+
+
+def machines():
+    """The host and every guest Proxmox knows, without looking inside yet."""
+    out = [{"target": "host", "kind": "host", "vmid": 0, "name": os.uname().nodename, "state": "running", "ip": ""}]
+    running = set()
+    try:
+        res = subprocess.run(["lxc-ls", "-1", "--running"], capture_output=True, text=True, timeout=30)
+        running.update(res.stdout.split())
+    except (OSError, subprocess.SubprocessError):
+        pass
+    for path in sorted(glob.glob(os.path.join(PVE_DIR, "lxc", "*.conf"))):
+        vmid = os.path.basename(path)[:-5]
+        if not re.match(r"^[1-9][0-9]{2,8}$", vmid):
+            continue
+        try:
+            text = open(path).read().split("\n[", 1)[0]  # ignore snapshot sections
+        except OSError:
+            continue
+        ip = re.search(r"\bip=([0-9.]+)", conf_value(text, "net0"))
+        out.append({"target": "lxc/" + vmid, "kind": "lxc", "vmid": int(vmid),
+                    "name": conf_value(text, "hostname") or vmid,
+                    "state": "running" if vmid in running else "stopped", "ip": ip.group(1) if ip else ""})
+    for path in sorted(glob.glob(os.path.join(PVE_DIR, "qemu-server", "*.conf"))):
+        vmid = os.path.basename(path)[:-5]
+        if not re.match(r"^[1-9][0-9]{2,8}$", vmid):
+            continue
+        try:
+            text = open(path).read().split("\n[", 1)[0]
+        except OSError:
+            continue
+        out.append({"target": "qemu/" + vmid, "kind": "qemu", "vmid": int(vmid),
+                    "name": conf_value(text, "name") or vmid, "state": "unsupported", "ip": ""})
+    return out
+
+
+def inside(target, script, args=(), data=None, timeout=25):
+    """Runs a shell script as root on the host or inside a container."""
+    cmd = ["sh", "-c", script, "sh", *args]
+    if target != "host":
+        # what "pct exec" does, without a second of Perl start-up per call
+        cmd = ["lxc-attach", "-n", target.split("/", 1)[1], "--clear-env", "-v", "PATH=" + GUEST_PATH, "--", *cmd]
+    return subprocess.run(cmd, input=data if data is not None else b"", capture_output=True, timeout=timeout)
+
+
+def pve_own_keys():
+    """Fingerprints of the node's own root key; Proxmox needs it in root's list."""
+    own = set()
+    for path in glob.glob("/root/.ssh/id_*.pub"):
+        try:
+            k = parse_key(open(path).read())
+        except OSError:
+            k = None
+        if k:
+            own.add(k["fingerprint"])
+    return own
+
+
+def look(machine, own):
+    """Fills in users, keys and sshd settings of one running machine."""
+    target = machine["target"]
+    machine.update(users=[], hostKeys=[], sshd={}, note="", keygen=False)
+    try:
+        res = inside(target, READ_SCRIPT)
+    except (OSError, subprocess.SubprocessError) as err:
+        machine["state"], machine["note"] = "error", "Keine Antwort: %s" % type(err).__name__
+        return
+    if res.returncode != 0:
+        machine["state"], machine["note"] = "error", "Auslesen fehlgeschlagen"
+        return
+    user, section, lines, runuser = None, None, [], True
+
+    def close():
+        if user is None or section is None:
+            return
+        kind, name = section
+        keys = [k for k in (parse_key(x) for x in lines) if k]
+        if kind == "FILE":
+            for k in keys:
+                k["file"] = name
+                k["system"] = target == "host" and user["name"] == "root" and k["fingerprint"] in own
+            user["keys"].extend(keys)
+            user["otherLines"] += sum(1 for x in lines if x.strip() and not x.strip().startswith("#")) - len(keys)
+        elif keys:
+            keys[0]["file"] = name
+            user["identities"].append(keys[0])
+
+    for raw in res.stdout.decode("utf-8", "replace").splitlines():
+        if raw.startswith("|"):
+            if section is not None and len(lines) < 2000:
+                lines.append(raw[1:])
+            continue
+        if not raw.startswith("@@"):
+            continue
+        word, _, rest = raw[2:].partition(" ")
+        if word == "RUNUSER":
+            runuser = rest.strip() == "1"
+        elif word == "KEYGEN":
+            machine["keygen"] = True
+        elif word == "USER":
+            close()
+            section, lines = None, []
+            cols = rest.split(" ", 2)
+            if len(cols) == 3 and USER_RE.match(cols[0]) and cols[1].isdigit():
+                user = {"name": cols[0], "uid": int(cols[1]), "home": cols[2][:200], "keys": [], "identities": [],
+                        "otherLines": 0, "readable": cols[0] == "root" or runuser}
+                machine["users"].append(user)
+            else:
+                user = None
+        elif word in ("FILE", "PUB"):
+            close()
+            name = rest.strip()
+            ok = name in KEY_FILES if word == "FILE" else re.match(r"^[A-Za-z0-9._-]{1,80}\.pub$", name)
+            section, lines = ((word, name) if ok else None), []
+        elif word == "END":
+            close()
+            section, lines = None, []
+        elif word == "HOSTKEY":
+            k = parse_key(rest)
+            if k:
+                machine["hostKeys"].append({"type": k["type"], "fingerprint": k["fingerprint"]})
+        elif word == "SSHD":
+            k, _, v = rest.partition(" ")
+            if k in ("port", "permitrootlogin", "passwordauthentication", "pubkeyauthentication"):
+                machine["sshd"][k] = v.strip()[:40]
+    close()
+    if not runuser and len(machine["users"]) > 1:
+        machine["note"] = "runuser fehlt: nur root ist verwaltbar"
+
+
+def scan():
+    allow_host = host_write()
+    own = pve_own_keys()
+    found = machines()
+    live = [m for m in found if m["state"] == "running"]
+    with ThreadPoolExecutor(max_workers=8) as pool:  # each look is one slow "pct exec"
+        list(pool.map(lambda m: look(m, own), live))
+    for m in found:
+        m["writable"] = m["state"] == "running" and (m["kind"] != "host" or allow_host)
+    return {"hostWrite": allow_host, "machines": found}
+
+
+# ---------- changes ----------
+
+def check_place(place):
+    if not isinstance(place, dict):
+        raise Refused("Ungültiges Ziel")
+    target, user = place.get("target"), place.get("user")
+    if not isinstance(target, str) or not TARGET_RE.match(target):
+        raise Refused("Ungültiges Ziel")
+    if not isinstance(user, str) or not USER_RE.match(user):
+        raise Refused("Ungültiger Benutzer")
+    return target, user
+
+
+def known_user(state, target, user):
+    """The machine and user as the scan found them; requests cannot name others."""
+    for m in state["machines"]:
+        if m["target"] != target:
+            continue
+        if m["state"] != "running":
+            raise Refused("Maschine läuft nicht")
+        if not m["writable"]:
+            raise Refused("Der Host ist im Panel nur lesbar (Schalter in %s)" % CONFIG)
+        for u in m.get("users", []):
+            if u["name"] == user:
+                if not u["readable"]:
+                    raise Refused("In dieser Maschine fehlt runuser")
+                return m, u
+        raise Refused("Benutzer gibt es dort nicht")
+    raise Refused("Maschine unbekannt")
+
+
+def read_file(target, user, name):
+    res = inside(target, CAT_SCRIPT, [user, name])
+    if res.returncode != 0:
+        raise Refused("Datei nicht lesbar")
+    return res.stdout.decode("utf-8", "replace")
+
+
+def prints(text):
+    return [k["fingerprint"] for k in (parse_key(x) for x in text.splitlines()) if k]
+
+
+def write_file(target, user, name, text):
+    before = None
+    if target == "host":
+        # Root's list sits in /etc/pve and is written in place, not swapped in.
+        # So: never drop Proxmox' own key, and check what arrived.
+        before = read_file(target, user, name)
+        if user == "root" and (pve_own_keys() & set(prints(before))) - set(prints(text)):
+            raise Refused("Proxmox' eigener Schlüssel würde verloren gehen; nichts geändert")
+    res = inside(target, WRITE_SCRIPT, [user, name], data=text.encode())
+    if res.returncode != 0:
+        raise Refused("Schreiben fehlgeschlagen")
+    if before is not None and read_file(target, user, name) != text:
+        inside(target, WRITE_SCRIPT, [user, name], data=before.encode())
+        raise Refused("Schreiben fehlgeschlagen; der vorherige Stand wurde zurückgeschrieben")
+
+
+def add_key(state, place, key):
+    target, user = check_place(place)
+    known_user(state, target, user)
+    text = read_file(target, user, KEY_FILES[0])
+    for name in KEY_FILES:
+        current = text if name == KEY_FILES[0] else read_file(target, user, name)
+        if any((k := parse_key(x)) and k["fingerprint"] == key["fingerprint"] for x in current.splitlines()):
+            return "schon vorhanden"
+    line = key["key"] + (" " + key["comment"] if key["comment"] else "")
+    if text and not text.endswith("\n"):
+        text += "\n"
+    write_file(target, user, KEY_FILES[0], text + line + "\n")
+    log("add %s %s@%s" % (key["fingerprint"], user, target))
+    return "hinzugefügt"
+
+
+def remove_key(state, place, fingerprint):
+    target, user = check_place(place)
+    machine, entry = known_user(state, target, user)
+    if machine["kind"] == "host":
+        # read now, not from the scan: an earlier request of this run may
+        # already have taken a key away
+        there = [p for name in KEY_FILES for p in prints(read_file(target, user, name))]
+        own = pve_own_keys() if user == "root" else set()
+        if fingerprint in own and fingerprint in there:
+            raise Refused("Das ist Proxmox' eigener Schlüssel; er bleibt")
+        if fingerprint in there and not [p for p in there if p != fingerprint and p not in own]:
+            raise Refused("Das ist der letzte Schlüssel dieses Benutzers auf dem Host; ohne ihn kommt niemand mehr hinein")
+    removed = 0
+    for name in KEY_FILES:
+        text = read_file(target, user, name)
+        keep, hit = [], 0
+        for x in text.splitlines():
+            k = parse_key(x)
+            if k and k["fingerprint"] == fingerprint:
+                hit += 1
+            else:
+                keep.append(x)
+        if hit:
+            write_file(target, user, name, "".join(x + "\n" for x in keep))
+            removed += hit
+    if not removed:
+        raise Refused("Schlüssel dort nicht gefunden")
+    log("remove %s %s@%s" % (fingerprint, user, target))
+    return "entfernt"
+
+
+def keygen(state, place):
+    target, user = check_place(place)
+    machine, _ = known_user(state, target, user)
+    if not machine.get("keygen"):
+        raise Refused("ssh-keygen fehlt in dieser Maschine")
+    name = re.sub(r"[^A-Za-z0-9.-]", "", machine["name"])[:60] or "server"
+    res = inside(target, KEYGEN_SCRIPT, [user, "%s@%s" % (user, name)])
+    if res.returncode == 5:
+        raise Refused("Dort gibt es schon ein Schlüsselpaar (id_ed25519)")
+    if res.returncode != 0:
+        raise Refused("Erzeugen fehlgeschlagen")
+    log("keygen %s@%s" % (user, target))
+    return "erzeugt"
+
+
+def handle(request, state):
+    """Carries out one request; returns its result entry."""
+    action = request.get("action")
+    result = {"id": request.get("id"), "action": action, "time": int(time.time()), "ok": True, "items": []}
+    if action == "scan":
+        return result
+    places = request.get("targets")
+    if not isinstance(places, list) or not 1 <= len(places) <= 100:
+        raise Refused("Kein Ziel angegeben")
+    key = None
+    if action == "add":
+        text = request.get("key")
+        if not isinstance(text, str) or "\n" in text or "\r" in text:
+            raise Refused("Ungültiger Schlüssel")
+        key = parse_key(text)
+        if not key or key["options"]:
+            raise Refused("Das ist kein öffentlicher SSH-Schlüssel")
+        if key["weak"]:
+            raise Refused("Dieser Schlüssel ist zu schwach (DSA oder RSA unter 2048 Bit)")
+    elif action == "remove":
+        if not isinstance(request.get("fingerprint"), str) or not FPR_RE.match(request["fingerprint"]):
+            raise Refused("Ungültiger Fingerabdruck")
+    elif action == "keygen":
+        places = places[:1]
+    else:
+        raise Refused("Unbekannter Auftrag")
+    for place in places:
+        item = {"target": place.get("target") if isinstance(place, dict) else "",
+                "user": place.get("user") if isinstance(place, dict) else "", "ok": True, "message": ""}
+        try:
+            if action == "add":
+                item["message"] = add_key(state, place, key)
+            elif action == "remove":
+                item["message"] = remove_key(state, place, request["fingerprint"])
+            else:
+                item["message"] = keygen(state, place)
+        except Refused as err:
+            item["ok"], item["message"] = False, str(err)
+        except (OSError, subprocess.SubprocessError) as err:
+            item["ok"], item["message"] = False, "Fehler: %s" % type(err).__name__
+        result["items"].append(item)
+        result["ok"] = result["ok"] and item["ok"]
+    return result
+
+
+# ---------- queue and status ----------
+
+def take_requests():
+    """Reads and removes everything Cerberus queued. Files are untrusted input."""
+    out = []
+    try:
+        names = sorted(os.listdir(QUEUE))
+    except OSError:
+        return out
+    for name in names[:50]:
+        path = os.path.join(QUEUE, name)
+        try:
+            st = os.lstat(path)
+            data = None
+            if os.path.isfile(path) and not os.path.islink(path) and st.st_size <= 65536:
+                with open(path, "rb") as f:
+                    data = json.loads(f.read().decode("utf-8"))
+        except (OSError, ValueError):
+            data = None
+        try:
+            os.unlink(path) if not os.path.isdir(path) or os.path.islink(path) else os.rmdir(path)
+        except OSError:
+            pass
+        if isinstance(data, dict) and isinstance(data.get("id"), str) and ID_RE.match(data["id"]):
+            out.append(data)
+    return out
+
+
+def load_status():
+    try:
+        with open(STATUS) as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_status(state, results):
+    state = dict(state, updated=int(time.time()), results=results[-30:])
+    tmp = STATUS + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(state, f, ensure_ascii=False)
+    os.chmod(tmp, 0o640)
+    try:
+        import grp
+        os.chown(tmp, 0, grp.getgrnam(PANEL_GROUP).gr_gid)
+    except (KeyError, OSError):
+        pass
+    os.replace(tmp, STATUS)
+
+
+def prepare():
+    os.makedirs(STATE_DIR, mode=0o750, exist_ok=True)
+    try:
+        import grp
+        os.chown(STATE_DIR, 0, grp.getgrnam(PANEL_GROUP).gr_gid)
+        os.chmod(STATE_DIR, 0o750)
+    except (KeyError, OSError):
+        pass
+    lock = open(LOCK, "w")
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    return lock
+
+
+def main(argv):
+    mode = argv[1] if len(argv) > 1 else "run"
+    if mode == "status":
+        print(json.dumps(load_status(), indent=1, ensure_ascii=False))
+        return 0
+    if mode not in ("run", "scan"):
+        print(__doc__)
+        return 2
+    lock = prepare()
+    results = load_status().get("results", [])
+    if not isinstance(results, list):
+        results = []
+    requests = take_requests() if mode == "run" else []
+    state = scan()
+    changed = False
+    for request in requests:
+        try:
+            result = handle(request, state)
+        except Refused as err:
+            result = {"id": request.get("id"), "action": str(request.get("action"))[:20], "time": int(time.time()),
+                      "ok": False, "items": [], "error": str(err)}
+        results.append(result)
+        changed = changed or request.get("action") != "scan"
+    if changed:
+        state = scan()
+    save_status(state, results)
+    lock.close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

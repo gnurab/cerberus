@@ -1,0 +1,334 @@
+import { createMemo, Show } from 'solid-js';
+import { t } from '@/i18n';
+
+import { Card } from '@/components/shared/Card';
+import { useResources } from '@/hooks/useResources';
+import { logger } from '@/utils/logger';
+import { notificationStore } from '@/stores/notifications';
+
+import { DestinationsTab } from './tabs/DestinationsTab';
+import { ScheduleTab } from './tabs/ScheduleTab';
+import { ThresholdsTab } from './tabs/ThresholdsTab';
+import {
+  useAlertsConfigurationState,
+  type AlertsConfigurationSurfaceProps,
+} from './useAlertsConfigurationState';
+
+export function AlertsConfigurationSurface(
+  props: AlertsConfigurationSurfaceProps & { requestedRehearsalID?: () => string | undefined },
+) {
+  const state = useAlertsConfigurationState(props);
+  const unifiedResources = useResources();
+  const resourcesLoading = () =>
+    props.resourcesLoading
+      ? props.resourcesLoading()
+      : props.allResources().length === 0 && unifiedResources.loading();
+  const showUnsavedChangesBar = () =>
+    props.hasUnsavedChanges() &&
+    props.activeTab() !== 'overview' &&
+    props.activeTab() !== 'history';
+  const escalationDestinations = createMemo(() => [
+    {
+      id: 'email',
+      label: t('alertf.c.email'),
+      kind: 'email' as const,
+      enabled: state.emailConfig().enabled,
+    },
+    {
+      id: 'apprise',
+      label: 'Apprise',
+      kind: 'apprise' as const,
+      enabled: state.appriseConfig().enabled,
+    },
+    ...state.webhooks().map((webhook) => ({
+      id: `webhook:${webhook.id}`,
+      label: webhook.name || webhook.id,
+      kind: 'webhook' as const,
+      enabled: webhook.enabled,
+    })),
+  ]);
+
+  return (
+    <>
+      <Show
+        when={
+          !state.isConfigLoaded() &&
+          (props.activeTab() === 'thresholds' ||
+            props.activeTab() === 'schedule' ||
+            props.activeTab() === 'destinations')
+        }
+      >
+        <Card tone={state.configLoadError() ? 'danger' : 'muted'} padding="sm" class="sm:p-4">
+          <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <p
+              role={state.configLoadError() ? 'alert' : 'status'}
+              class="text-sm text-base-content"
+            >
+              {state.configLoadError() || t('alertf.configLoadingLabel')}
+            </p>
+            <Show when={state.configLoadError()}>
+              <button
+                type="button"
+                class="min-h-11 shrink-0 rounded-md border border-border px-4 py-2 text-sm text-base-content hover:bg-surface-hover focus:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-500 sm:min-h-0"
+                onClick={() => void state.loadAlertConfiguration()}
+              >
+                {t('alertf.configReloadLabel')}
+              </button>
+            </Show>
+          </div>
+        </Card>
+      </Show>
+
+      <Show when={showUnsavedChangesBar()}>
+        <div
+          data-testid="alerts-unsaved-changes-bar"
+          class="fixed inset-x-3 bottom-20 z-30 mx-auto max-w-4xl sm:inset-x-6 xl:bottom-4"
+        >
+          <Card
+            tone="warning"
+            padding="sm"
+            class="border-2 border-yellow-400 bg-yellow-50/95 shadow-lg backdrop-blur-xs dark:border-yellow-700 dark:bg-yellow-950/95 sm:p-3.5"
+          >
+            <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div class="flex items-center gap-2 text-yellow-800 dark:text-yellow-200">
+                <svg
+                  width="16"
+                  height="16"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  aria-hidden="true"
+                >
+                  <circle cx="12" cy="12" r="10"></circle>
+                  <line x1="12" y1="8" x2="12" y2="12"></line>
+                  <line x1="12" y1="16" x2="12.01" y2="16"></line>
+                </svg>
+                <span class="text-sm font-medium">{t('alertf.configUnsavedChangesLabel')}</span>
+              </div>
+              <div class="flex w-full gap-2 sm:w-auto">
+                <button
+                  type="button"
+                  class="min-h-11 flex-1 rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-700 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-60 sm:min-h-0 sm:flex-initial"
+                  disabled={
+                    !state.isConfigLoaded() ||
+                    state.isReloadingConfig() ||
+                    state.isLoadingDestinations() ||
+                    state.isSavingConfig() ||
+                    !!state.destConfigLoadError()
+                  }
+                  aria-busy={state.isSavingConfig()}
+                  onClick={async () => {
+                    try {
+                      await state.saveAlertConfiguration();
+                    } catch (error) {
+                      logger.error('Failed to save configuration:', error);
+                      notificationStore.error(
+                        error instanceof Error ? error.message : t('alertf.configSaveFailure'),
+                      );
+                    }
+                  }}
+                >
+                  {state.isSavingConfig() ? t('alertf.c.saving') : t('alertf.config.saveChanges')}
+                </button>
+                <button
+                  type="button"
+                  class="min-h-11 flex-1 rounded-md border border-border bg-surface px-4 py-2 text-sm text-base-content transition-colors hover:bg-surface-hover focus:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-500 disabled:cursor-not-allowed disabled:opacity-60 sm:min-h-0 sm:flex-initial"
+                  disabled={state.isReloadingConfig() || state.isSavingConfig()}
+                  onClick={async () => {
+                    await state.loadAlertConfiguration({ notify: true });
+                  }}
+                >
+                  {state.isReloadingConfig()
+                    ? t('alertf.config.discarding')
+                    : t('alertf.config.discard')}
+                </button>
+              </div>
+            </div>
+          </Card>
+        </div>
+      </Show>
+
+      <Show when={props.activeTab() === 'thresholds' && state.isConfigLoaded()}>
+        <ThresholdsTab
+          overrides={state.overrides}
+          setOverrides={state.setOverrides}
+          rawOverridesConfig={state.rawOverridesConfig}
+          setRawOverridesConfig={state.setRawOverridesConfig}
+          allGuests={state.allGuests}
+          pbsInstances={state.pbsInstances()}
+          pmgInstances={state.pmgInstances()}
+          containerRuntimes={state.containerRuntimeResources()}
+          nodes={state.virtualizationHostResources()}
+          agents={state.agentResources()}
+          storage={props
+            .allResources()
+            .filter((resource) => resource.type === 'storage' || resource.type === 'datastore')}
+          dockerHosts={props.byType('docker-host')}
+          allResources={props.allResources()}
+          resourcesLoading={resourcesLoading}
+          guestDefaults={state.guestDefaults}
+          guestDisableConnectivity={state.guestDisableConnectivity}
+          setGuestDefaults={state.setGuestDefaults}
+          setGuestDisableConnectivity={state.setGuestDisableConnectivity}
+          guestPoweredOffSeverity={state.guestPoweredOffSeverity}
+          setGuestPoweredOffSeverity={state.setGuestPoweredOffSeverity}
+          nodeDefaults={state.nodeDefaults}
+          setNodeDefaults={state.setNodeDefaults}
+          agentDefaults={state.agentDefaults}
+          setAgentDefaults={state.setAgentDefaults}
+          diskTempByType={state.diskTempByType}
+          setDiskTempByType={state.setDiskTempByType}
+          pbsDefaults={state.pbsDefaults}
+          setPBSDefaults={state.setPBSDefaults}
+          kubernetesDefaults={state.kubernetesDefaults}
+          setKubernetesDefaults={state.setKubernetesDefaults}
+          trueNASDefaults={state.trueNASDefaults}
+          setTrueNASDefaults={state.setTrueNASDefaults}
+          trueNASDiskDefaults={state.trueNASDiskDefaults}
+          setTrueNASDiskDefaults={state.setTrueNASDiskDefaults}
+          vmwareDefaults={state.vmwareDefaults}
+          setVMwareDefaults={state.setVMwareDefaults}
+          dockerDefaults={state.dockerDefaults}
+          dockerDisableConnectivity={state.dockerDisableConnectivity}
+          setDockerDisableConnectivity={state.setDockerDisableConnectivity}
+          dockerPoweredOffSeverity={state.dockerPoweredOffSeverity}
+          setDockerPoweredOffSeverity={state.setDockerPoweredOffSeverity}
+          setDockerDefaults={state.setDockerDefaults}
+          dockerMutedContainerHosts={state.dockerMutedContainerHosts}
+          setDockerMutedContainerHosts={state.setDockerMutedContainerHosts}
+          dockerIgnoredPrefixes={state.dockerIgnoredPrefixes}
+          setDockerIgnoredPrefixes={state.setDockerIgnoredPrefixes}
+          ignoredGuestPrefixes={state.ignoredGuestPrefixes}
+          setIgnoredGuestPrefixes={state.setIgnoredGuestPrefixes}
+          guestTagWhitelist={state.guestTagWhitelist}
+          setGuestTagWhitelist={state.setGuestTagWhitelist}
+          guestTagBlacklist={state.guestTagBlacklist}
+          setGuestTagBlacklist={state.setGuestTagBlacklist}
+          storageDefault={state.storageDefault}
+          setStorageDefault={state.setStorageDefault}
+          resetGuestDefaults={state.resetGuestDefaults}
+          resetNodeDefaults={state.resetNodeDefaults}
+          resetAgentDefaults={state.resetAgentDefaults}
+          timeThresholds={state.timeThresholds}
+          metricTimeThresholds={state.metricTimeThresholds}
+          setMetricTimeThresholds={state.setMetricTimeThresholds}
+          metricEvaluationWindows={state.metricEvaluationWindows}
+          setMetricEvaluationWindows={state.setMetricEvaluationWindows}
+          backupDefaults={state.backupDefaults}
+          setBackupDefaults={state.setBackupDefaults}
+          snapshotDefaults={state.snapshotDefaults}
+          setSnapshotDefaults={state.setSnapshotDefaults}
+          pmgThresholds={state.pmgThresholds}
+          setPMGThresholds={state.setPMGThresholds}
+          activeAlerts={props.activeAlerts}
+          setHasUnsavedChanges={state.guardedSetHasUnsavedChanges}
+          removeAlerts={props.removeAlerts}
+          disableAllNodes={state.disableAllNodes}
+          setDisableAllNodes={state.setDisableAllNodes}
+          disableAllGuests={state.disableAllGuests}
+          setDisableAllGuests={state.setDisableAllGuests}
+          disableAllAgents={state.disableAllAgents}
+          setDisableAllAgents={state.setDisableAllAgents}
+          disableAllStorage={state.disableAllStorage}
+          setDisableAllStorage={state.setDisableAllStorage}
+          disableAllPBS={state.disableAllPBS}
+          setDisableAllPBS={state.setDisableAllPBS}
+          disableAllPMG={state.disableAllPMG}
+          setDisableAllPMG={state.setDisableAllPMG}
+          disableAllDockerHosts={state.disableAllDockerHosts}
+          setDisableAllDockerHosts={state.setDisableAllDockerHosts}
+          disableAllDockerServices={state.disableAllDockerServices}
+          setDisableAllDockerServices={state.setDisableAllDockerServices}
+          disableAllDockerContainers={state.disableAllDockerContainers}
+          setDisableAllDockerContainers={state.setDisableAllDockerContainers}
+          disableAllKubernetes={state.disableAllKubernetes}
+          setDisableAllKubernetes={state.setDisableAllKubernetes}
+          disableAllTrueNAS={state.disableAllTrueNAS}
+          setDisableAllTrueNAS={state.setDisableAllTrueNAS}
+          disableAllVMware={state.disableAllVMware}
+          setDisableAllVMware={state.setDisableAllVMware}
+          disableAllNodesOffline={state.disableAllNodesOffline}
+          setDisableAllNodesOffline={state.setDisableAllNodesOffline}
+          disableAllGuestsOffline={state.disableAllGuestsOffline}
+          setDisableAllGuestsOffline={state.setDisableAllGuestsOffline}
+          disableAllAgentsOffline={state.disableAllAgentsOffline}
+          setDisableAllAgentsOffline={state.setDisableAllAgentsOffline}
+          disableAllPBSOffline={state.disableAllPBSOffline}
+          setDisableAllPBSOffline={state.setDisableAllPBSOffline}
+          disableAllPMGOffline={state.disableAllPMGOffline}
+          setDisableAllPMGOffline={state.setDisableAllPMGOffline}
+          disableAllDockerHostsOffline={state.disableAllDockerHostsOffline}
+          setDisableAllDockerHostsOffline={state.setDisableAllDockerHostsOffline}
+          resetPBSDefaults={state.resetPBSDefaults}
+          resetKubernetesDefaults={state.resetKubernetesDefaults}
+          resetTrueNASDefaults={state.resetTrueNASDefaults}
+          resetTrueNASDiskDefaults={state.resetTrueNASDiskDefaults}
+          resetVMwareDefaults={state.resetVMwareDefaults}
+          resetDockerDefaults={state.resetDockerDefaults}
+          resetDockerIgnoredPrefixes={state.resetDockerIgnoredPrefixes}
+          resetStorageDefault={state.resetStorageDefault}
+          resetSnapshotDefaults={state.resetSnapshotDefaults}
+          resetBackupDefaults={state.resetBackupDefaults}
+          factoryGuestDefaults={state.factoryGuestDefaults}
+          factoryNodeDefaults={state.factoryNodeDefaults}
+          factoryPBSDefaults={state.factoryPBSDefaults}
+          factoryKubernetesDefaults={state.factoryKubernetesDefaults}
+          factoryTrueNASDefaults={state.factoryTrueNASDefaults}
+          factoryTrueNASDiskDefaults={state.factoryTrueNASDiskDefaults}
+          factoryVMwareDefaults={state.factoryVMwareDefaults}
+          factoryAgentDefaults={state.factoryAgentDefaults}
+          factoryDockerDefaults={state.factoryDockerDefaults}
+          factoryStorageDefault={state.factoryStorageDefault}
+          snapshotFactoryDefaults={state.snapshotFactoryDefaults}
+          backupFactoryDefaults={state.backupFactoryDefaults}
+        />
+      </Show>
+
+      <Show when={props.activeTab() === 'destinations' && state.isConfigLoaded()}>
+        <DestinationsTab
+          requestedRehearsalID={props.requestedRehearsalID}
+          hasUnsavedChanges={props.hasUnsavedChanges}
+          setHasUnsavedChanges={state.guardedSetHasUnsavedChanges}
+          deadManPingUrl={state.deadManPingUrl}
+          setDeadManPingUrl={state.setDeadManPingUrl}
+          pushMinimumSeverity={state.pushMinimumSeverity}
+          setPushMinimumSeverity={state.setPushMinimumSeverity}
+          emailConfig={state.emailConfig}
+          setEmailConfig={state.setEmailConfig}
+          appriseConfig={state.appriseConfig}
+          setAppriseConfig={state.setAppriseConfig}
+          configLoadError={state.destConfigLoadError}
+          isRetrying={state.isReloadingConfig}
+          isLoadingDestinations={state.isLoadingDestinations}
+          onRetryLoad={() => void state.loadAlertConfiguration()}
+          webhooks={state.webhooks}
+          setWebhooks={state.setWebhooks}
+        />
+      </Show>
+
+      <Show when={props.activeTab() === 'schedule' && state.isConfigLoaded()}>
+        <ScheduleTab
+          setHasUnsavedChanges={state.guardedSetHasUnsavedChanges}
+          quietHours={state.scheduleQuietHours}
+          setQuietHours={state.setScheduleQuietHours}
+          cooldown={state.scheduleCooldown}
+          setCooldown={state.setScheduleCooldown}
+          grouping={state.scheduleGrouping}
+          setGrouping={state.setScheduleGrouping}
+          initialNotify={state.initialNotify}
+          setInitialNotify={state.setInitialNotify}
+          notifyOnResolve={state.notifyOnResolve}
+          setNotifyOnResolve={state.setNotifyOnResolve}
+          escalation={state.scheduleEscalation}
+          setEscalation={state.setScheduleEscalation}
+          escalationDestinations={escalationDestinations}
+        />
+      </Show>
+
+      <Show when={showUnsavedChangesBar()}>
+        <div class="h-24" aria-hidden="true" />
+      </Show>
+    </>
+  );
+}

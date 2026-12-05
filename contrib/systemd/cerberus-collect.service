@@ -1,0 +1,7 @@
+[Unit]
+Description=Collect database and website status for the Cerberus overview
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/cerberus-collect
+Nice=10

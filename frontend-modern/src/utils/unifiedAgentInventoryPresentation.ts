@@ -1,0 +1,95 @@
+import { formatRelativeTime } from '@/utils/format';
+
+export interface UnifiedAgentInventoryLike {
+  capabilities: string[];
+}
+
+export interface UnifiedAgentLastSeenLike {
+  status: string;
+  lastSeen?: number;
+  removedAt?: number;
+}
+
+export function getInventorySubjectLabel(name?: string, fallback?: string): string {
+  return name || fallback || 'this host';
+}
+
+export function getRemovedUnifiedAgentItemLabel(row: UnifiedAgentInventoryLike): string {
+  if (row.capabilities.includes('kubernetes') && !row.capabilities.includes('agent')) {
+    return 'Kubernetes cluster';
+  }
+  if (row.capabilities.includes('docker')) {
+    return 'Docker runtime';
+  }
+  if (row.capabilities.includes('proxmox')) {
+    return 'Proxmox node';
+  }
+  return 'Host agent';
+}
+
+export function getUnifiedAgentLastSeenLabel(
+  row: UnifiedAgentLastSeenLike,
+  monitoringStoppedLabel: string,
+): string {
+  if (row.status === 'removed') {
+    return row.removedAt
+      ? `Monitoring stopped ${formatRelativeTime(row.removedAt)}`
+      : monitoringStoppedLabel;
+  }
+  return row.lastSeen ? formatRelativeTime(row.lastSeen) : '—';
+}
+
+export function getUnifiedAgentStopMonitoringUnavailableMessage(): string {
+  return 'No host identifiers are available to stop monitoring.';
+}
+
+export function getUnifiedAgentStopMonitoringSuccessMessage(subject: string): string {
+  return `Monitoring stopped for ${subject}. Cerberus will ignore future reports until reconnect is allowed.`;
+}
+
+export function getUnifiedAgentStopMonitoringErrorMessage(subject: string): string {
+  return `Failed to stop monitoring ${subject}.`;
+}
+
+export function getUnifiedAgentAllowReconnectSuccessMessage(subject: string): string {
+  return `Reconnect allowed for ${subject}. Cerberus will accept reports from it again.`;
+}
+
+export function getUnifiedAgentAllowReconnectErrorMessage(subject: string): string {
+  return `Failed to allow reconnect for ${subject}.`;
+}
+
+export function getUnifiedAgentCommandsUnavailableMessage(): string {
+  return 'Agent ID unavailable for command configuration';
+}
+
+// The one install-time choice that gives an agent command access. Copy that
+// sends users to it (the installer, locked Docker update pills) must name it
+// exactly, so it lives here rather than in each surface.
+export function getUnifiedAgentCommandAccessOptionLabel(): string {
+  return 'Allow Cerberus to run commands on this host';
+}
+
+export function getUnifiedAgentConfigUpdateSuccessMessage(enabled: boolean): string {
+  return `Cerberus command execution ${enabled ? 'enabled' : 'disabled'}. Syncing with agent...`;
+}
+
+export function getUnifiedAgentConfigUpdateErrorMessage(): string {
+  return 'Failed to update agent configuration';
+}
+
+export function getUnifiedAgentClipboardCopySuccessMessage(): string {
+  return 'Copied to clipboard';
+}
+
+export function getUnifiedAgentClipboardCopyErrorMessage(): string {
+  return 'Failed to copy';
+}
+
+export function getUnifiedAgentUninstallCommandCopiedMessage(): string {
+  return 'Uninstall command copied';
+}
+
+export function getUnifiedAgentUpgradeCommandCopiedMessage(): string {
+  return 'Upgrade command copied';
+}

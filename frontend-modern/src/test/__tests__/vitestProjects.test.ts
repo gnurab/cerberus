@@ -1,0 +1,250 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  needsJestDomForSource,
+  needsNonEnglishLocalesForSource,
+  partitionVitestFiles,
+  stripSolidAutoJestDom,
+} from '../../../vitest.projects';
+
+const tempDirs: string[] = [];
+
+function createFixtureRoot(files: Record<string, string>): string {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pulse-vitest-projects-'));
+  tempDirs.push(root);
+  for (const [relPath, content] of Object.entries(files)) {
+    const fullPath = path.join(root, relPath);
+    fs.mkdirSync(path.dirname(fullPath), { recursive: true });
+    fs.writeFileSync(fullPath, content, 'utf8');
+  }
+  return root;
+}
+
+describe('vitest project partitioning and conditional setup helpers', () => {
+  afterEach(() => {
+    while (tempDirs.length > 0) {
+      const dir = tempDirs.pop()!;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('classifies pure .test.ts files as node while keeping DOM, TSX, and unresolved imports in jsdom', () => {
+    const root = createFixtureRoot({
+      'src/utils/pure.ts': 'export const add = (a: number, b: number) => a + b;\n',
+      'src/utils/domHelper.ts':
+        'export type DomState = { ready: boolean };\nexport const readTitle = () => document.title;\n',
+      'src/utils/__tests__/pure.test.ts':
+        "import { add } from '@/utils/pure';\nimport type { DomState } from '@/utils/domHelper';\nexport const state: DomState = { ready: add(1, 2) === 3 };\n",
+      'src/utils/__tests__/directDom.test.ts': 'export const title = window.location.href;\n',
+      'src/utils/__tests__/transitiveDom.test.ts':
+        "import { readTitle } from '@/utils/domHelper';\nexport const value = readTitle();\n",
+      'src/utils/__tests__/explicitEnv.test.ts':
+        '// @vitest-environment node\nexport const ok = true;\n',
+      'src/utils/__tests__/unresolvedImport.test.ts':
+        "import { missing } from '@/utils/doesNotExist';\nexport const value = missing;\n",
+      'src/components/__tests__/Widget.test.tsx': "export const Widget = () => 'ok';\n",
+    });
+
+    const { nodeFiles } = partitionVitestFiles(root);
+    expect(nodeFiles).toEqual(['src/utils/__tests__/pure.test.ts']);
+  });
+
+  it('ignores multi-line and inline type-only edges without skipping mixed or adjacent runtime imports', () => {
+    const root = createFixtureRoot({
+      'src/utils/domHelper.ts':
+        'export type DomState = { ready: boolean };\nexport type DomMode = "a" | "b";\nexport const readTitle = () => document.title;\n',
+      'src/utils/__tests__/multilineTypeOnly.test.ts': [
+        'import type {',
+        '  DomMode,',
+        '  DomState,',
+        "} from '@/utils/domHelper';",
+        'export const state: DomState = { ready: true };',
+        'export const mode: DomMode = "a";',
+      ].join('\n'),
+      'src/utils/__tests__/inlineTypeOnly.test.ts':
+        "import { type DomState, type DomMode } from '@/utils/domHelper';\nexport const ok: [DomState, DomMode] = [{ ready: true }, 'a'];\n",
+      'src/utils/__tests__/mixedTypeAndRuntime.test.ts':
+        "import { type DomState, readTitle } from '@/utils/domHelper';\nexport const state: DomState = { ready: Boolean(readTitle()) };\n",
+      'src/utils/__tests__/unterminatedExportTypeBeforeRuntime.test.ts':
+        "export type LocalFlag = boolean\nimport { readTitle } from '@/utils/domHelper'\nexport const title = readTitle()\n",
+    });
+
+    const { nodeFiles } = partitionVitestFiles(root);
+    expect(nodeFiles).toEqual([
+      'src/utils/__tests__/inlineTypeOnly.test.ts',
+      'src/utils/__tests__/multilineTypeOnly.test.ts',
+    ]);
+  });
+
+  it('skips local DOM modules replaced by top-level zero-arg factory vi.mock unless unmock/importActual is present', () => {
+    const root = createFixtureRoot({
+      'src/utils/domClient.ts': 'export const readCookie = () => document.cookie;\n',
+      'src/api/clientConsumer.ts':
+        "import { readCookie } from '@/utils/domClient';\nexport const getToken = () => readCookie();\n",
+      'src/api/__tests__/factoryMocked.test.ts': [
+        "import { vi } from 'vitest';",
+        "vi.mock('@/utils/domClient', () => ({ readCookie: () => 'tok' }));",
+        "import { getToken } from '../clientConsumer';",
+        'export const value = getToken();',
+      ].join('\n'),
+      'src/api/__tests__/automocked.test.ts': [
+        "import { vi } from 'vitest';",
+        "vi.mock('@/utils/domClient');",
+        "import { getToken } from '../clientConsumer';",
+        'export const value = getToken();',
+      ].join('\n'),
+      'src/api/__tests__/partialMock.test.ts': [
+        "import { vi } from 'vitest';",
+        "vi.mock('@/utils/domClient', async (importOriginal) => ({ ...(await importOriginal()) }));",
+        "import { getToken } from '../clientConsumer';",
+        'export const value = getToken();',
+      ].join('\n'),
+      'src/api/__tests__/doMocked.test.ts': [
+        "import { vi } from 'vitest';",
+        "vi.doMock('@/utils/domClient', () => ({ readCookie: () => 'tok' }));",
+        "import { getToken } from '../clientConsumer';",
+        'export const value = getToken();',
+      ].join('\n'),
+      'src/api/__tests__/resetModulesMock.test.ts': [
+        "import { vi } from 'vitest';",
+        "vi.mock('@/utils/domClient', () => ({ readCookie: () => 'tok' }));",
+        'vi.resetModules();',
+        "import { getToken } from '../clientConsumer';",
+        'export const value = getToken();',
+      ].join('\n'),
+    });
+
+    const { nodeFiles } = partitionVitestFiles(root);
+    expect(nodeFiles).toEqual(['src/api/__tests__/factoryMocked.test.ts']);
+  });
+
+  it('detects jest-dom matcher usage and TSX files conservatively', () => {
+    expect(needsJestDomForSource('src/components/Foo.test.tsx', 'expect(1).toBe(1)')).toBe(true);
+    expect(needsJestDomForSource('src/utils/bar.test.ts', 'expect(el).toBeInTheDocument()')).toBe(
+      true,
+    );
+    expect(needsJestDomForSource('src/utils/bar.test.ts', 'expect(add(1, 2)).toBe(3)')).toBe(false);
+  });
+
+  it('detects non-English locale tests while skipping English-only tests', () => {
+    expect(needsNonEnglishLocalesForSource("setActiveLocale('de-DE')")).toBe(true);
+    expect(needsNonEnglishLocalesForSource("expect(t('key', {}, 'fr')).toBe('Oui')")).toBe(true);
+    expect(needsNonEnglishLocalesForSource('navigator.language')).toBe(true);
+    expect(needsNonEnglishLocalesForSource("expect(formatBytes(1024)).toBe('1 KB')")).toBe(false);
+  });
+
+  it('classifies static asset query imports and prose comments without false jsdom fallbacks', () => {
+    const rawQuery = ['?', 'raw'].join('');
+    const root = createFixtureRoot({
+      'src/components/Card.tsx': 'export const Card = () => <div>{document.title}</div>;\n',
+      'src/utils/docs.ts':
+        '// URL for a shipped document. Handles jsdom fallback prose.\nexport const docUrl = (name: string) => `/docs/${name}`;\n',
+      'src/utils/__tests__/rawAsset.test.ts': `import cardSource from '@/components/Card.tsx${rawQuery}';\nexport const len = cardSource.length;\n`,
+      'src/utils/__tests__/missingRawAsset.test.ts': `import missingSource from '@/components/Missing.tsx${rawQuery}';\nexport const len = missingSource.length;\n`,
+      'src/utils/__tests__/commentProse.test.ts':
+        "import { docUrl } from '@/utils/docs';\n// Checks the shipped document. link\nexport const url = docUrl('API.md');\n",
+    });
+
+    const { nodeFiles } = partitionVitestFiles(root);
+    expect(nodeFiles).toEqual([
+      'src/utils/__tests__/commentProse.test.ts',
+      'src/utils/__tests__/rawAsset.test.ts',
+    ]);
+  });
+
+  it('tracks export-level DOM reachability and module top-level init conservatively', () => {
+    const root = createFixtureRoot({
+      'src/utils/mixed.ts': [
+        'export const pureFormat = (n: number) => `${n}%`;',
+        'export const readViewport = () => window.innerWidth;',
+        "export const checkBrowser = () => typeof window !== 'undefined';",
+      ].join('\n'),
+      'src/utils/initDom.ts': [
+        'const initialTitle = document.title;',
+        'export const PURE_CONSTANT = "ok";',
+        'export const getTitle = () => initialTitle;',
+      ].join('\n'),
+      'src/utils/routerDep.ts': [
+        "import { A } from '@solidjs/router';",
+        'export const PURE_LABEL = "route";',
+        'export const LinkComponent = A;',
+      ].join('\n'),
+      'src/utils/__tests__/pureExportOnly.test.ts':
+        "import { pureFormat } from '@/utils/mixed';\nexport const out = pureFormat(42);\n",
+      'src/utils/__tests__/domExportUsed.test.ts':
+        "import { readViewport } from '@/utils/mixed';\nexport const out = readViewport();\n",
+      'src/utils/__tests__/typeofWindowExportUsed.test.ts':
+        "import { checkBrowser } from '@/utils/mixed';\nexport const out = checkBrowser();\n",
+      'src/utils/__tests__/initDomImported.test.ts':
+        "import { PURE_CONSTANT } from '@/utils/initDom';\nexport const out = PURE_CONSTANT;\n",
+      'src/utils/__tests__/routerDepImported.test.ts':
+        "import { PURE_LABEL } from '@/utils/routerDep';\nexport const out = PURE_LABEL;\n",
+    });
+
+    const { nodeFiles } = partitionVitestFiles(root);
+    expect(nodeFiles).toEqual(['src/utils/__tests__/pureExportOnly.test.ts']);
+  });
+
+  it('strips vite-plugin-solid auto-injected jest-dom setup entries while preserving other test config', async () => {
+    const wrapped = stripSolidAutoJestDom({
+      async config(_userConfig: unknown, _env: unknown) {
+        return {
+          test: {
+            server: { deps: { external: [/solid-js/] } },
+            setupFiles: ['@testing-library/jest-dom/vitest', './custom-setup.ts'],
+          },
+        };
+      },
+    });
+    const resolved = (await wrapped.config?.({}, {})) as {
+      test?: { server?: { deps?: { external?: RegExp[] } }; setupFiles?: string[] };
+    };
+    expect(resolved.test?.setupFiles).toEqual(['./custom-setup.ts']);
+    expect(resolved.test?.server?.deps?.external).toEqual([/solid-js/]);
+
+    const realSolid = (await import('vite-plugin-solid')).default;
+    const wrappedReal = stripSolidAutoJestDom(
+      realSolid({ hot: false }) as {
+        config?: (userConfig: unknown, env: unknown) => Promise<unknown> | unknown;
+      },
+    );
+    const realResolved = (await wrappedReal.config?.(
+      { mode: 'test', test: { setupFiles: ['./vitest.setup.ts'] } },
+      { mode: 'test', command: 'serve' },
+    )) as { test?: { setupFiles?: unknown[] } } | null;
+    const realSetupFiles = realResolved?.test?.setupFiles ?? [];
+    expect(
+      realSetupFiles.some((entry) => typeof entry === 'string' && /jest-dom/.test(entry)),
+    ).toBe(false);
+  });
+
+  it('splits stateless node tests into nodeSharedFiles while isolating mocks, env, stores, and script tests', () => {
+    const root = createFixtureRoot({
+      'src/utils/pureMath.ts': 'export const double = (n: number) => n * 2;\n',
+      'src/stores/session.ts': 'export let activeUser = "anon";\n',
+      'src/utils/__tests__/stateless.test.ts':
+        "import { double } from '@/utils/pureMath';\nexport const out = double(21);\n",
+      'src/utils/__tests__/withSpy.test.ts':
+        "import { vi } from 'vitest';\nimport { double } from '@/utils/pureMath';\nexport const spy = vi.spyOn(Math, 'max');\nexport const out = double(2);\n",
+      'src/utils/__tests__/withEnv.test.ts': 'export const flag = process.env.PULSE_TEST;\n',
+      'src/utils/__tests__/withStore.test.ts':
+        "import { activeUser } from '@/stores/session';\nexport const who = activeUser;\n",
+      'scripts/__tests__/pureScript.test.mjs': 'export const ok = true;\n',
+      'scripts/__tests__/domScript.test.mjs': 'export const title = document.title;\n',
+      'scripts/__tests__/explicitScript.test.mjs':
+        '// @vitest-environment node\nexport const ok = true;\n',
+    });
+
+    const { nodeFiles, nodeSharedFiles, nodeIsolatedFiles } = partitionVitestFiles(root);
+    expect(nodeSharedFiles).toEqual(['src/utils/__tests__/stateless.test.ts']);
+    expect(nodeIsolatedFiles).toEqual([
+      'scripts/__tests__/pureScript.test.mjs',
+      'src/utils/__tests__/withEnv.test.ts',
+      'src/utils/__tests__/withSpy.test.ts',
+      'src/utils/__tests__/withStore.test.ts',
+    ]);
+    expect(nodeFiles).toEqual([...nodeSharedFiles, ...nodeIsolatedFiles].sort());
+  });
+});

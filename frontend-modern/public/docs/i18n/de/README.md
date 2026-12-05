@@ -1,0 +1,183 @@
+> **Hinweis / Note:** Diese Hilfeseite stammt aus Pulse 6.10.0, auf dem Cerberus basiert. Befehle, Image-Namen und Links können sich noch auf das Original beziehen. — This help page comes from upstream Pulse 6.10.0; commands, image names and links may still refer to the original.
+
+# Cerberus Einstieg auf Deutsch
+
+Diese Seite ist der deutschsprachige Einstieg für Installation, erste Anmeldung
+und Planwahl. Die vollständige, kanonische Dokumentation bleibt in der
+englischen Dokumentation unter [docs/README.md](../../README.md). Befehle,
+Image-Namen, Konfigurationsschlüssel, Aktivierungsschlüssel und UI-Pfade bleiben
+absichtlich unverändert.
+
+## Was ist Cerberus?
+
+Cerberus ist ein self-hosted Monitoring-Arbeitsbereich für Proxmox, Docker,
+Kubernetes, TrueNAS und verwandte Infrastruktur. Community deckt das
+Kernmonitoring, 90 Tage Verlauf, SSO und Cerberus Patrol im Watch-only-Modus mit
+eigenem Anbieter oder lokalem Modell kostenlos ab. Pro ergänzt
+Patrol-Ursachenanalyse, sichere Remediation-Workflows, RBAC, Audit Logging,
+Reporting und zentrale Agent-Profile.
+
+Relay wird nicht mehr verkauft. Bestehende Relay-Abonnenten erhalten
+Pro-Funktionen zum bisherigen Preis, solange ihr Abonnement weiterläuft.
+Bereits gekoppelte Telefone funktionieren bis zum **31. März 2027** weiter.
+Relay verbindet Cerberus mit der App, nicht mit der Weboberfläche. Für den
+Remote-Zugriff auf die Weboberfläche nutze ein eigenes VPN oder einen Tunnel.
+Für Warnmeldungen auf dem Telefon füge ein Ziel für ntfy, Gotify oder Pushover
+hinzu und öffne Cerberus im Browser deines Telefons.
+
+## Bezahlte Relay-, Pro- und Legacy-Kunden
+
+GitHub-Release-Assets und das öffentliche Docker-Image `rcourtman/pulse` sind
+Community-Builds. Aktiviere deinen Lizenzschlüssel unter
+**Settings → System → Plans & Billing** (**Plan** → **License recovery**), um Pro-Funktionen freizuschalten.
+
+Diese Community-Builds enthalten nicht die privaten Cerberus-Pro-Runtime-Hooks
+für Audit Log, Audit Webhooks, RBAC und governed remediation. Nach der
+Aktivierung zeigen geeignete systemd- und Proxmox-LXC-Installationen unter
+**Settings → System → Plans & Billing** die Karte **Switch this install to Cerberus
+Pro** (**Switch to Pulse Pro**) für den signierten In-Place-Wechsel, und
+Docker-Installationen erhalten unter **Switch this container to Pulse Pro**
+Digest-gepinnte Compose-Befehle. Für den manuellen Download verwende
+<https://pulserelay.pro/download.html> mit einem **v6 activation key**. Ein v6
+activation key beginnt mit `ppk_live_`. Ein v5- oder Legacy-Lizenzschlüssel ist
+kein `ppk_live_` activation key und funktioniert auf dieser Download-Seite nicht.
+
+## Schnellstart: Proxmox LXC
+
+Wenn du Proxmox VE verwendest, ist der offizielle LXC-Installer der
+Cerberus-native Einstieg. Er installiert den Cerberus-Server. Führe diesen Block auf
+deinem Proxmox-Host aus: Er prüft die signierte Installer-Datei und startet erst
+dann den Installer:
+
+```bash
+export PULSE_VERSION=v6.9.0
+curl -fsSLO "https://github.com/rcourtman/Pulse/releases/download/${PULSE_VERSION}/install.sh" &&
+curl -fsSLO "https://github.com/rcourtman/Pulse/releases/download/${PULSE_VERSION}/install.sh.sshsig" &&
+ssh-keygen -Y verify \
+  -f <(printf '%s\n' 'pulse-installer namespaces="pulse-install" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMZd/DaH+BldzOkq1A8KVTcFk73nAyrE8aJOyf7i00jm pulse-installer') \
+  -I pulse-installer \
+  -n pulse-install \
+  -s install.sh.sshsig < install.sh &&
+bash install.sh --version "${PULSE_VERSION}"
+```
+
+Füge den gesamten Block ein: Schlägt ein Download oder die Signaturprüfung fehl,
+wird der Installer nicht ausgeführt. Führe den letzten Befehl nicht separat aus,
+um einen Fehler zu umgehen.
+
+Agent-Installationen und v5-zu-v6-Agent-Upgrades verwenden den Befehl, den
+Cerberus unter **Settings → Infrastructure → Install on a host** erzeugt. Dieser
+Befehl wird von deinem Cerberus-Server über `/install.sh` bereitgestellt.
+
+## Schnellstart: Docker
+
+Für Container-Umgebungen oder Tests kannst du Cerberus direkt mit Docker starten:
+
+```bash
+docker run -d \
+  --name pulse \
+  -p 7655:7655 \
+  -v pulse_data:/data \
+  --restart unless-stopped \
+  rcourtman/pulse:v6.9.0
+```
+
+Öffne danach Cerberus unter `http://<your-ip>:7655`.
+
+Für Docker Compose kann dieselbe Compose-Datei Community- und private Pro-Images
+verwenden, wenn sie die `PULSE_IMAGE`-Variable nutzt:
+
+```yaml
+services:
+  pulse:
+    image: ${PULSE_IMAGE:-rcourtman/pulse:v6.9.0}
+    container_name: pulse
+    restart: unless-stopped
+    ports:
+      - "7655:7655"
+    volumes:
+      - pulse_data:/data
+
+volumes:
+  pulse_data:
+```
+
+Lass `PULSE_AUTH_USER` und `PULSE_AUTH_PASS` bei einer neuen Installation
+ungesetzt und richte den Zugang beim ersten Anmelden mit dem Bootstrap-Token
+ein. Verwende kein gemeinsames Beispielpasswort. Für automatisierte Einrichtung
+nutze eine private, vom Deployment verwaltete Zugangsdatenquelle; siehe
+[Configuration](../../CONFIGURATION.md#private-docker-authentication-file).
+Passwörter gehören nicht in Befehlsargumente oder eine geteilte Compose-Datei.
+Ein Docker-Administrator kann Zugangsdaten in der Container-Umgebung weiterhin
+lesen, auch wenn Cerberus sie für die Anmeldung hasht.
+
+## Erste Anmeldung
+
+Beim ersten Start musst du ein **Bootstrap Token** abrufen und damit den
+Admin-Account erstellen.
+
+| Plattform | Befehl |
+|---|---|
+| Docker | `docker exec pulse /app/pulse bootstrap-token` |
+| Kubernetes | `kubectl exec -it <pod> -- /app/pulse bootstrap-token` |
+| Systemd | `sudo pulse bootstrap-token` |
+
+Füge den Token-String ein, den der Befehl ausgibt. Füge nicht direkt den Inhalt
+der Datei `.bootstrap_token` ein. In v6 kann diese Datei einen verschlüsselten
+JSON-Snapshot enthalten, nicht den verwendbaren Setup-Token.
+
+1. Öffne `http://<your-ip>:7655`.
+2. Füge das **Bootstrap Token** ein.
+3. Schließe den **Quick Security Setup**-Assistenten ab.
+4. Öffne **Settings → Infrastructure → Install on a host**, wenn du den
+   unified agent auf Hosts installieren möchtest.
+
+Für Proxmox solltest du mit API-only Monitoring starten, wenn Inventar,
+Node-Status, VM-/Container-Status und Storage-Metriken ausreichen. Agenten sind
+für inside-guest Docker/Podman-Sichtbarkeit, Host-SMART-/Temperaturdaten,
+lokale ZFS-/Ceph-/mdadm-Details oder andere Telemetrie nötig, die lokalen
+Host-Zugriff braucht.
+
+### Proxmox: Sicherheit bei Backups
+
+**API-only bedeutet nicht ohne Gastagent.** Abfragen von VM-Dateisystemen und
+Arbeitsspeicher über den QEMU Guest Agent können denselben Kanal wie Backups mit
+Dateisystem-Freeze nutzen. Nur Leserechte zu haben, beweist keine Backup-Sicherheit.
+Während Backup, Freeze/Thaw oder einer Störung eines nicht reagierenden Gasts
+keine zusätzlichen Rechte vergeben, Agenten installieren oder neu starten und
+keine manuellen Gastagent-Abfragen senden.
+
+Für betroffene Installationen gilt die englische
+[Backup-Sicherheitsvorkehrung](../../VM_DISK_MONITORING.md#backup-safety) **vor
+einem geplanten Backup mit Dateisystem-Freeze**. Sie berücksichtigt den
+Cerberus-Server und automatische Updater, nicht nur den Gastagenten. Sie ist keine
+Wiederherstellungsanleitung für einen laufenden Vorfall. Das Stoppen von Cerberus
+bricht bereits gesendete Gastagent-Aufrufe nicht ab. **Während Cerberus gestoppt
+ist, stehen Monitoring und Warnmeldungen nicht zur Verfügung**; unabhängige
+Überwachung vorsehen.
+
+Ein Backup-Ergebnis **OK** beweist nicht, dass der Gast wieder aufgetaut ist.
+Cerberus pausiert lassen, bis das Backup beendet ist und unabhängige Prüfungen
+**nach dessen Ende**, ohne Cerberus oder QEMU Guest Agent, alle drei Punkte bestätigen:
+
+1. Die Dateisysteme sind wieder aufgetaut.
+2. Frische, erfolgreiche Schreibvorgänge der Workloads auf **jedem vom Backup erfassten Dateisystem**.
+3. Die Workloads funktionieren.
+
+Fehlt eine Prüfung oder schlägt sie fehl, die Pause beibehalten und das
+Wiederherstellungsverfahren der Plattform verwenden. Eine Konsolenverbindung
+oder ein erfolgreicher Lesezugriff genügt nicht. Erst nach allen Prüfungen nur
+die Dienste und Timer wiederherstellen, die **vor der Pause aktiv waren**;
+unbekannte vorherige Zustände sind keine Erlaubnis zum Starten. Keine Backup-Sperren
+löschen oder Freeze deaktivieren, um ein Monitoringproblem zu testen.
+
+## Wo geht es weiter?
+
+- [Installation Guide](../../INSTALL.md) für vollständige Installationspfade.
+- [Configuration](../../CONFIGURATION.md) für Authentifizierung,
+  Benachrichtigungen und Systemeinstellungen.
+- [Troubleshooting](../../TROUBLESHOOTING.md) für Logs und häufige Probleme.
+- [Agent Security](../../AGENT_SECURITY.md) für Agent-Rechte,
+  Proxmox-API-only-Optionen und Signaturprüfung.
+- [Plans and entitlements](../../PULSE_PRO.md) für Community, Relay, Pro und
+  Cloud.

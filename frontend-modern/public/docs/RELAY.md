@@ -1,0 +1,151 @@
+> **Hinweis / Note:** Diese Hilfeseite stammt aus Pulse 6.10.0, auf dem Cerberus basiert. Befehle, Image-Namen und Links können sich noch auf das Original beziehen. — This help page comes from upstream Pulse 6.10.0; commands, image names and links may still refer to the original.
+
+# Relay / Pulse Mobile
+
+> **Pulse Mobile is being retired on 31 March 2027.** Paired phones keep working until then. Relay is no longer sold as a plan; existing Relay subscribers have Pro features at their current price. For alerts on your phone afterwards, add an ntfy, Gotify, or Pushover destination under Alerts, and reach the Cerberus web UI away from home through your own VPN or tunnel.
+
+Pulse Relay is the end-to-end encrypted connection between a Cerberus instance and paired Pulse Mobile devices. It lets the app reach your server without exposing it to the public internet. It does not provide remote access to the Cerberus web UI.
+
+> Supported Pulse Mobile clients pair from **Settings → Security → Pulse Mobile** (`/settings/system-relay`) using a QR code or deep link and connect through Pulse Relay over an end-to-end encrypted channel.
+
+## How It Works
+
+```text
+┌──────────┐         ┌──────────────┐         ┌──────────┐
+│  Pulse    │◄──E2E──►│  Relay       │◄──WSS──►│  Pulse   │
+│  Mobile   │  ECDH   │  Server      │         │  Server  │
+└──────────┘         └──────────────┘         └──────────┘
+```
+
+1. Your Cerberus server maintains a persistent WebSocket connection to the relay server.
+2. A mobile client connects to the relay server to open an encrypted channel tunnel without sending its API token to the relay.
+3. An ECDH key exchange authenticated with your Cerberus server's Ed25519 identity key creates a per-channel encryption key.
+4. The mobile client authenticates with its API token inside the encrypted channel, and all tunneled remote-access traffic stays encrypted end-to-end. The relay server never sees the API token or plaintext traffic and cannot impersonate a paired phone.
+
+## Quick Start
+
+1. Go to **Settings → Security → Pulse Mobile**.
+2. Toggle relay **On**.
+3. Use the **QR Code** or **Deep Link** to pair a supported Pulse Mobile client.
+4. Your paired mobile client connects through relay.
+
+## Requirements
+
+- **An existing licence with the `relay` entitlement** — Relay is no longer sold.
+  Existing Relay subscribers receive Pro features at their current price for as
+  long as their subscription continues, including after the app retires.
+- **Outbound WebSocket** — Cerberus must be able to reach `relay.pulserelay.pro` (port 443).
+- **No inbound ports** — you do not need to open any ports on your firewall.
+
+## Security
+
+Relay operates on a zero-trust transport model:
+
+| Property | Detail |
+|---|---|
+| **Encryption** | Mandatory per-channel ECDH key exchange verified against the server's pinned Ed25519 identity key before any DATA frame is served |
+| **Trust boundary** | The phone's `relay:mobile:access` API token is sent only inside the encrypted channel after Ed25519 verification. The relay server never sees the API token or plaintext payloads and cannot impersonate paired phones |
+| **Authentication** | Per-session in-channel mobile authentication inside the encrypted tunnel |
+| **Back-pressure** | Data limiters prevent channel flooding |
+| **License-gated** | Requires an active licence with the `relay` entitlement |
+| **Configurable** | Can be enabled/disabled at any time via Settings |
+| **Audit** | Pulse Mobile relay access token creation is recorded in the audit trail. Relay connection events are written to the Cerberus server log. |
+
+## Configuration
+
+### UI
+
+**Settings → Security → Pulse Mobile**: toggle on/off, view QR code, and manage relay pairing sessions.
+
+### Environment Variables
+
+For headless / container deployments, two env vars override the persisted
+`relay.enc` values at load time. Unset leaves the file value untouched.
+
+| Variable | Description | Default |
+|---|---|---|
+| `PULSE_RELAY_ENABLED` | Enable/disable relay (`true`/`false`/`yes`/`no`/`1`/`0`). Unrecognized values are ignored. | *(unset)* |
+| `PULSE_RELAY_SERVER` | Override relay server URL. Must be `ws://` or `wss://`. Invalid values are logged and ignored. | `wss://relay.pulserelay.pro/ws/instance` |
+
+Env vars take precedence over the file at load. Saving from the UI after an
+env override is active persists the env-effective state to disk, so clearing
+the env var alone will not revert the change — disable in the UI too.
+
+### Storage
+
+Relay configuration is stored encrypted in `relay.enc` in the Cerberus data directory.
+
+## API Reference
+
+All six routes require the `relay` licence entitlement (`HTTP 402` when unlicensed) and administrator access for browser sessions. For API tokens, `/api/settings/relay*` routes require an instance-wide token with the listed scope, while `/api/onboarding/*` routes accept either `relay:mobile:access` or `settings:read`.
+
+| Method | Endpoint | Access & Scope | Description |
+|---|---|---|---|
+| `GET` | `/api/settings/relay` | Admin session or instance token (`settings:read`) | Get relay status and config |
+| `PUT` | `/api/settings/relay` | Admin session or instance token (`settings:write`) | Update relay settings |
+| `GET` | `/api/settings/relay/status` | Admin session or instance token (`settings:read`) | Get live relay connection status |
+| `GET` | `/api/onboarding/qr` | Admin session or token (`relay:mobile:access` or `settings:read`) | Generate mobile onboarding QR code |
+| `POST` | `/api/onboarding/validate` | Admin session or token (`relay:mobile:access` or `settings:read`) | Validate a mobile onboarding connection |
+| `GET` | `/api/onboarding/deep-link` | Admin session or token (`relay:mobile:access` or `settings:read`) | Generate mobile deep link |
+
+## Pulse Mobile Pairing
+
+### iOS / Android
+
+1. Pulse Mobile is in early access. Relay and Pro customers get install links from the authenticated [download page](https://pulserelay.pro/download.html).
+2. Open Pulse Mobile and tap **Connect to Server**.
+3. Scan the QR code from **Settings → Security → Pulse Mobile** in your Cerberus web UI.
+4. The app connects via the relay for push notifications and secure Open Cerberus handoff.
+
+### Multiple Servers
+
+Pulse Mobile can pair with multiple Cerberus instances. Each pairing has its own encrypted channel.
+
+## Troubleshooting
+
+### Relay showing "Disconnected"
+
+For an existing paired phone, inspect **Settings → Security → Pulse Mobile** without
+changing it: distinguish whether relay is enabled, whether the server's relay
+connection is active, and whether the affected phone connects. An active server
+connection does not prove phone delivery. Relay is no longer sold; do not buy
+or switch plans as a troubleshooting step. If the panel shows a licence error,
+keep its exact redacted wording rather than changing the subscription.
+
+Use the original time, Cerberus server and app versions, and any existing error
+or screenshot. Unknown details are valid. If logs are needed, follow the
+[bounded Cerberus log readers](TROUBLESHOOTING.md#inspect-notification-logs) on the
+Cerberus server, then review only relevant lines locally. Do not post full logs,
+QR codes, pairing deep links, cookies, tokens or private server addresses.
+
+Keep the existing pairing and configuration. Do not disable/re-enable relay,
+delete a pairing, rescan a QR code, restart services or change firewall rules
+merely to collect evidence. A public relay health response would not establish
+that this server's WebSocket or the phone's encrypted session recovered.
+
+### Pulse Mobile can't connect
+
+Compare the affected phone's existing connection error with the server's
+[Relay status](#relay-showing-disconnected). If another already-paired phone
+works, retain that distinction; do not pair another device as a test. Preserve
+the current pairing and use the existing error or redacted screenshot in the
+[same support thread](TROUBLESHOOTING.md#-getting-help).
+
+### Open Cerberus handoff not loading
+
+Keep app connectivity separate from access to the web UI: Relay connects the
+app, **not the web UI**. Open the Cerberus web address in the phone's browser using
+your own VPN or tunnel away from home. If the browser works but the app's
+handoff does not, report that distinction and the existing app error without
+restarting or re-pairing.
+
+For alerts after **31 March 2027**, add [ntfy, Gotify or Pushover](WEBHOOKS.md#-quick-setup)
+under **Alerts → Notifications**. These destinations do not require Relay or
+a Pulse Mobile pairing. A successful Test is not proof of ordinary alert delivery;
+see [notification delivery checks](TROUBLESHOOTING.md#test-succeeds-but-real-alerts-are-missing).
+
+## See Also
+
+- [Configuration Guide](CONFIGURATION.md#relay) — environment variables
+- [Security](../SECURITY.md#existing-mobile-pairings-retirement) — security for existing paired phones
+- [Plans & Entitlements](PULSE_PRO.md) — feature availability by plan

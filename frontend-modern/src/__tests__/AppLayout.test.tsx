@@ -1,0 +1,871 @@
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@solidjs/testing-library';
+import { Route, Router, useNavigate } from '@solidjs/router';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { State } from '@/types/api';
+import { createSignal, type Accessor } from 'solid-js';
+import type { AppConnectionStatus } from '@/useAppRuntimeState';
+import type { Resource } from '@/types/resource';
+import {
+  AppLayout,
+  resetPrimaryNavigationRouteMemory,
+  sessionHasSettingsAccess,
+} from '@/AppLayout';
+import { isKioskMode, setKioskMode } from '@/utils/url';
+import type { PlatformNavigationVisibility } from '@/features/platformNavigation/platformNavigationModel';
+import { aiAvailabilityStore } from '@/stores/aiAvailability';
+import { clearRuntimeBranding, updateRuntimeBrandingFromResponse } from '@/stores/systemSettings';
+
+HTMLElement.prototype.scrollIntoView = vi.fn();
+window.scrollTo = vi.fn();
+
+function setViewportWidth(width: number) {
+  Object.defineProperty(window, 'innerWidth', {
+    value: width,
+    writable: true,
+    configurable: true,
+  });
+  window.dispatchEvent(new Event('resize'));
+}
+
+const patrolAttentionMockState = vi.hoisted(() => ({
+  activeCount: 0,
+}));
+const actionInboxMockState = vi.hoisted(() => ({
+  pendingActionCount: 0,
+}));
+const preloadRouteModuleMock = vi.hoisted(() => vi.fn(() => Promise.resolve()));
+
+vi.mock('@/stores/patrolAttention', () => ({
+  patrolAttentionStore: {
+    summary: () => ({
+      activeCount: patrolAttentionMockState.activeCount,
+    }),
+  },
+}));
+
+vi.mock('@/stores/actionInbox', () => ({
+  actionInboxStore: {
+    get pendingActionCount() {
+      return actionInboxMockState.pendingActionCount;
+    },
+  },
+}));
+
+vi.mock('@/routing/routePreload', () => ({
+  preloadRouteModule: preloadRouteModuleMock,
+}));
+
+const makeResource = (overrides: Partial<Resource>): Resource =>
+  ({
+    id: overrides.id ?? 'resource-1',
+    name: overrides.name ?? overrides.id ?? 'resource-1',
+    displayName: overrides.displayName ?? overrides.name ?? overrides.id ?? 'resource-1',
+    type: overrides.type ?? 'agent',
+    platformId: overrides.platformId ?? 'platform-1',
+    platformType: overrides.platformType ?? 'agent',
+    sourceType: overrides.sourceType ?? 'api',
+    status: overrides.status ?? 'online',
+    lastSeen: overrides.lastSeen ?? 1_700_000_000_000,
+    ...overrides,
+  }) as Resource;
+
+const renderLayout = (
+  resources: Resource[] = [],
+  initialPath = '/settings/infrastructure',
+  platformVisibility?: PlatformNavigationVisibility,
+  tokenScopes: string[] = ['settings:read'],
+  connectionStatus: Accessor<AppConnectionStatus> = () => ({
+    kind: 'connected',
+    label: 'Connected',
+    detail: 'Backend and live data stream are connected.',
+    tone: 'healthy',
+  }),
+  loggingOut: Accessor<boolean> = () => false,
+  stateFrame?: Accessor<State>,
+) => {
+  window.history.replaceState({}, '', initialPath);
+  const RouteStateProbe = () => {
+    const navigate = useNavigate();
+    return (
+      <button
+        type="button"
+        onClick={() => navigate('/proxmox/overview?status=running', { replace: true })}
+      >
+        Set Proxmox running filter
+      </button>
+    );
+  };
+  const LayoutRoute = () => (
+    <AppLayout
+      connectionStatus={connectionStatus}
+      lastUpdateText={() => ''}
+      versionInfo={() =>
+        ({
+          version: '6.0.0-rc.2',
+          channel: 'rc',
+          isDevelopment: false,
+          isDocker: false,
+        }) as never
+      }
+      hasAuth={() => true}
+      needsAuth={() => false}
+      proxyAuthInfo={() => null}
+      handleLogout={() => {}}
+      isLoggingOut={loggingOut}
+      state={
+        stateFrame ??
+        (() =>
+          ({
+            activeAlerts: [{ id: 'alert-1', level: 'warning', acknowledged: false }],
+            resources,
+          }) as unknown as State)
+      }
+      platformVisibility={platformVisibility ? () => platformVisibility : undefined}
+      tokenScopes={() => tokenScopes}
+      organizations={() => []}
+      activeOrgID={() => 'default'}
+      orgsLoading={() => false}
+      organizationListIssue={() => null}
+      onRetryOrganizationList={() => {}}
+      showOrgSwitcher={() => false}
+      onSwitchOrg={() => {}}
+    >
+      <div>Infrastructure body</div>
+      <RouteStateProbe />
+    </AppLayout>
+  );
+  return render(() => (
+    <Router>
+      <Route path="/settings/infrastructure" component={LayoutRoute} />
+      <Route path="/proxmox/overview" component={LayoutRoute} />
+      <Route path="/docker/overview" component={LayoutRoute} />
+      <Route path="/standalone/*" component={LayoutRoute} />
+      <Route path="/alerts" component={LayoutRoute} />
+      <Route path="/actions" component={LayoutRoute} />
+      <Route path="/patrol" component={LayoutRoute} />
+      <Route path="/map" component={LayoutRoute} />
+    </Router>
+  ));
+};
+
+describe('AppLayout navigation icons', () => {
+  beforeEach(() => {
+    setViewportWidth(1440);
+    window.history.replaceState({}, '', '/settings/infrastructure');
+    resetPrimaryNavigationRouteMemory();
+    patrolAttentionMockState.activeCount = 0;
+    actionInboxMockState.pendingActionCount = 0;
+    preloadRouteModuleMock.mockReset();
+    preloadRouteModuleMock.mockResolvedValue(undefined);
+    clearRuntimeBranding();
+    aiAvailabilityStore.setEnabled(true);
+  });
+
+  afterEach(() => {
+    aiAvailabilityStore.setEnabled(false);
+    clearRuntimeBranding();
+    cleanup();
+    vi.unstubAllEnvs();
+  });
+
+  const getInfrastructureLink = (name: string) => {
+    const desktopNav = screen.getByRole('navigation', { name: 'Primary navigation' });
+    const infrastructureGroup = desktopNav.querySelector('[aria-label="Infrastructure"]');
+    expect(infrastructureGroup).toBeTruthy();
+    return within(infrastructureGroup as HTMLElement).getByRole('link', { name });
+  };
+
+  const platformResources = () => [
+    makeResource({ id: 'pve-1', type: 'agent', platformType: 'proxmox-pve' }),
+    makeResource({ id: 'docker-1', type: 'docker-host', platformType: 'docker' }),
+  ];
+
+  it('does not remember the address of the held VMs view as a Machines entry', () => {
+    vi.stubEnv('DEV', false);
+    renderLayout(
+      [makeResource({ id: 'agent-1', type: 'agent', platformType: 'agent' })],
+      '/standalone/vms/?host=agent-1',
+    );
+
+    const machines = getInfrastructureLink('Machines');
+    expect(machines).toHaveAttribute('href', '/standalone/machines');
+    expect(machines).not.toHaveAttribute('aria-current', 'page');
+    expect(document.title).toBe('Pulse');
+  });
+
+  it('renders fresh utility icons for both desktop and mobile navigation trees', () => {
+    const { container } = renderLayout();
+
+    expect(container.querySelector('.pulse-shell')).toHaveClass('pb-safe-or-14', 'lg:pb-0');
+    expect(container.querySelector('.pulse-shell')).not.toHaveClass('pb-safe-or-16');
+    const header = container.querySelector('header.header');
+    expect(header).toBeTruthy();
+    expect(header).toHaveClass('mb-1', 'sm:mb-3');
+    const main = container.querySelector('main');
+    expect(main).toHaveClass('mb-1', 'sm:mb-2');
+    expect(main).toHaveAttribute('id', 'main');
+    expect(main).toHaveAttribute('tabindex', '-1');
+    expect(screen.getByText('Preview')).toHaveClass('bg-orange-700', 'text-white');
+    expect(screen.getByText('Preview')).not.toHaveClass('bg-orange-500');
+    expect(container.querySelector('footer')).toHaveClass('pulse-footer', 'px-2', 'sm:px-4');
+
+    const desktopNav = screen.getByRole('navigation', { name: 'Primary navigation' });
+    expect(desktopNav).toHaveClass('lg:flex');
+    expect(desktopNav).not.toHaveClass('overflow-y-hidden');
+    const systemGroup = desktopNav.querySelector('[aria-label="System"]');
+    expect(systemGroup).toBeTruthy();
+
+    const desktopTabs = within(systemGroup as HTMLElement).getAllByRole('link');
+    expect(desktopTabs).toHaveLength(4);
+    desktopTabs.forEach((tab) => {
+      expect(tab.tagName).toBe('A');
+      expect(tab.querySelector('svg')).toBeTruthy();
+      expect(tab.className).toContain('focus-visible:outline-blue-500');
+      expect(tab.querySelector('[class~="xs:hidden"]')).toBeNull();
+    });
+    const desktopPatrolTab = within(systemGroup as HTMLElement).getByRole('link', {
+      name: 'Patrol',
+    });
+    expect(desktopPatrolTab.querySelector('svg')).toBeTruthy();
+    expect(desktopPatrolTab.textContent?.trim()).toBe('Patrol');
+    expect(
+      within(systemGroup as HTMLElement).getByRole('link', { name: 'Alerts 1' }),
+    ).toHaveAccessibleDescription('1 warning');
+    expect(
+      within(systemGroup as HTMLElement).queryByRole('link', {
+        name: 'Pulse Patrol Patrol',
+      }),
+    ).toBeNull();
+    expect(within(systemGroup as HTMLElement).queryByRole('link', { name: 'Patrol P' })).toBeNull();
+
+    const mobileNav = screen.getByRole('navigation', { name: 'Mobile navigation' });
+    ['alerts', 'ai', 'actions', 'settings'].forEach((tabId) => {
+      const button = mobileNav.querySelector<HTMLElement>(`[data-tab-id="${tabId}"]`);
+      expect(button).toBeTruthy();
+      expect(button?.querySelector('svg')).toBeTruthy();
+    });
+    const mobilePatrolTab = within(mobileNav).getByRole('link', {
+      name: 'Patrol',
+    });
+    expect(mobilePatrolTab.querySelector('svg')).toBeTruthy();
+    expect(within(mobileNav).queryByRole('button', { name: 'More navigation' })).toBeNull();
+    const mobileSettingsTab = within(mobileNav).getByRole('link', { name: 'Settings' });
+    expect(mobileSettingsTab.querySelector('svg')).toBeTruthy();
+
+    expect(container).toHaveTextContent('Infrastructure body');
+  });
+
+  it('retains navigation labels, icons and focus as backend health changes to sync reconnecting', async () => {
+    // #1899: isolate the shell status transition from inventory changes. This
+    // is not a reproduction of the reporter's socket/proxy or CSS environment.
+    const [connectionStatus, setConnectionStatus] = createSignal<AppConnectionStatus>({
+      kind: 'backend-healthy',
+      label: 'Backend healthy',
+      detail: 'Backend is healthy, but the live data stream is not connected.',
+      tone: 'warning',
+    });
+    renderLayout(
+      platformResources(),
+      '/settings/infrastructure',
+      undefined,
+      ['settings:read'],
+      connectionStatus,
+    );
+    const navigation = screen.getByRole('navigation', { name: 'Primary navigation' });
+    const links = within(navigation).getAllByRole('link');
+    const labels = links.map((link) => link.textContent);
+    const proxmox = getInfrastructureLink('Proxmox');
+    proxmox.focus();
+    expect(proxmox).toHaveFocus();
+
+    for (const status of [
+      { kind: 'sync-reconnecting', label: 'Sync reconnecting', tone: 'warning' },
+      { kind: 'connected', label: 'Connected', tone: 'healthy' },
+      { kind: 'sync-reconnecting', label: 'Sync reconnecting', tone: 'warning' },
+    ] as const) {
+      setConnectionStatus({ ...status, detail: status.label });
+      await waitFor(() => expect(screen.getByText(status.label)).toBeInTheDocument());
+      expect(navigation).toBeInTheDocument();
+      const currentLinks = within(navigation).getAllByRole('link');
+      expect(currentLinks.map((link) => link.textContent)).toEqual(labels);
+      currentLinks.forEach((link, index) => {
+        expect(link).toBe(links[index]);
+        expect(link.querySelector('svg')).toBeTruthy();
+      });
+      expect(proxmox).toHaveFocus();
+    }
+  });
+
+  it('keeps the same navigation links mounted when a state frame replaces the active alerts', () => {
+    // Active alerts are replaced wholesale by state frames, which rebuilds both
+    // tab arrays. Reference-keyed consumers would otherwise recreate every nav
+    // link and drop an in-flight tap.
+    const frame = () =>
+      ({
+        activeAlerts: [{ id: 'alert-1', level: 'warning', acknowledged: false }],
+        resources: platformResources(),
+      }) as unknown as State;
+    const [stateFrame, setStateFrame] = createSignal(frame());
+    renderLayout(
+      [],
+      '/settings/infrastructure',
+      undefined,
+      ['settings:read'],
+      undefined,
+      undefined,
+      stateFrame,
+    );
+    const desktopNav = screen.getByRole('navigation', { name: 'Primary navigation' });
+    const links = within(desktopNav).getAllByRole('link');
+    expect(links.length).toBeGreaterThan(4);
+
+    setStateFrame(frame());
+
+    const after = within(desktopNav).getAllByRole('link');
+    expect(after).toHaveLength(links.length);
+    after.forEach((link, index) => expect(link).toBe(links[index]));
+  });
+
+  it('surfaces canonical Patrol attention as a count without renaming Patrol', () => {
+    patrolAttentionMockState.activeCount = 2;
+    renderLayout();
+
+    const desktopNav = screen.getByRole('navigation', { name: 'Primary navigation' });
+    const systemGroup = desktopNav.querySelector('[aria-label="System"]');
+    expect(systemGroup).toBeTruthy();
+
+    const desktopPatrolTab = within(systemGroup as HTMLElement).getByRole('link', {
+      name: 'Patrol: 2 active attention items',
+    });
+    expect(desktopPatrolTab.textContent?.trim()).toBe('Patrol 2');
+    expect(within(systemGroup as HTMLElement).queryByText('Needs Attention')).toBeNull();
+
+    const mobileNav = screen.getByRole('navigation', { name: 'Mobile navigation' });
+    const mobilePatrolTab = within(mobileNav).getByRole('link', {
+      name: 'Patrol: 2 active attention items',
+    });
+    expect(mobilePatrolTab).toHaveTextContent('Patrol');
+    expect(mobilePatrolTab).toHaveTextContent('2');
+    // The visible label precedes the icon/badge wrapper in DOM order.
+    expect(mobilePatrolTab.firstElementChild).toHaveClass('order-2');
+    expect(mobilePatrolTab.firstElementChild?.textContent).toBe('Patrol ');
+    expect(mobilePatrolTab.querySelector('[data-mobile-nav-badge="count"]')).toHaveTextContent(
+      /^2$/,
+    );
+    expect(within(mobileNav).queryByText('Needs Attention')).toBeNull();
+  });
+
+  it('hides the Patrol tab on desktop and mobile while AI is off (#905)', () => {
+    aiAvailabilityStore.setEnabled(false);
+    renderLayout();
+
+    const desktopNav = screen.getByRole('navigation', { name: 'Primary navigation' });
+    const systemGroup = desktopNav.querySelector('[aria-label="System"]');
+    expect(systemGroup).toBeTruthy();
+    expect(within(systemGroup as HTMLElement).queryByRole('link', { name: 'Patrol' })).toBeNull();
+    expect(within(systemGroup as HTMLElement).getByRole('link', { name: 'Actions' })).toBeTruthy();
+
+    const mobileNav = screen.getByRole('navigation', { name: 'Mobile navigation' });
+    expect(mobileNav.querySelector('[data-tab-id="ai"]')).toBeNull();
+    expect(mobileNav.querySelector('[data-tab-id="alerts"]')).toBeTruthy();
+    expect(mobileNav.querySelector('[data-tab-id="actions"]')).toBeTruthy();
+  });
+
+  it('gives Actions its own navigation state and approval count', () => {
+    actionInboxMockState.pendingActionCount = 3;
+    renderLayout([], '/actions');
+
+    const desktopNav = screen.getByRole('navigation', { name: 'Primary navigation' });
+    const systemGroup = desktopNav.querySelector('[aria-label="System"]');
+    expect(systemGroup).toBeTruthy();
+    const actionsTab = within(systemGroup as HTMLElement).getByRole('link', {
+      name: 'Actions: 3 actions await approval',
+    });
+    expect(actionsTab.className).toContain('text-blue-600');
+    expect(actionsTab).toHaveAttribute('href', '/actions');
+    expect(actionsTab).toHaveAttribute('aria-current', 'page');
+    expect(actionsTab.textContent?.trim()).toBe('Actions 3');
+    expect(within(systemGroup as HTMLElement).getByRole('link', { name: 'Patrol' })).toBeTruthy();
+
+    const mobileNav = screen.getByRole('navigation', { name: 'Mobile navigation' });
+    const mobileActionsTab = within(mobileNav).getByRole('link', {
+      name: 'Actions: 3 actions await approval',
+    });
+    expect(mobileActionsTab).toHaveAttribute('aria-current', 'page');
+    expect(mobileActionsTab.firstElementChild?.textContent).toBe('Actions ');
+    expect(mobileActionsTab.querySelector('[data-mobile-nav-badge="count"]')).toHaveTextContent(
+      /^3$/,
+    );
+    expect(document.title).toContain('Actions');
+  });
+
+  it('commits utility navigation without waiting for a cold route preload', async () => {
+    setViewportWidth(390);
+    preloadRouteModuleMock.mockReturnValueOnce(new Promise<void>(() => undefined));
+    renderLayout([], '/alerts');
+
+    const mobileNav = screen.getByRole('navigation', { name: 'Mobile navigation' });
+    fireEvent.click(within(mobileNav).getByRole('link', { name: 'Actions' }));
+
+    await waitFor(() => expect(window.location.pathname).toBe('/actions'));
+  });
+
+  it('shows platform and runtime lens tabs with supported infrastructure evidence', () => {
+    renderLayout([
+      makeResource({ id: 'agent-1', type: 'agent', platformType: 'agent' }),
+      makeResource({ id: 'pve-1', type: 'agent', platformType: 'proxmox-pve' }),
+      makeResource({ id: 'docker-1', type: 'docker-host', platformType: 'docker' }),
+      makeResource({ id: 'vcenter-1', type: 'vm', platformType: 'vmware-vsphere' }),
+    ]);
+
+    const desktopNav = screen.getByRole('navigation', { name: 'Primary navigation' });
+    const infrastructureGroup = desktopNav.querySelector('[aria-label="Infrastructure"]');
+    expect(infrastructureGroup).toBeTruthy();
+
+    expect(
+      within(infrastructureGroup as HTMLElement)
+        .getAllByRole('link')
+        .map((tab) => tab.getAttribute('aria-label')),
+    ).toEqual(['Proxmox', 'Docker', 'vSphere', 'Machines', 'Availability']);
+    expect(
+      within(infrastructureGroup as HTMLElement).getByRole('link', { name: 'Machines' }),
+    ).toBeTruthy();
+    expect(
+      within(infrastructureGroup as HTMLElement).getByRole('link', { name: 'Proxmox' }),
+    ).toHaveAttribute('href', '/proxmox/overview');
+    expect(
+      within(infrastructureGroup as HTMLElement).getByRole('link', { name: 'Docker' }),
+    ).toBeTruthy();
+    expect(
+      within(infrastructureGroup as HTMLElement).queryByRole('link', { name: 'Kubernetes' }),
+    ).toBeNull();
+    expect(
+      within(infrastructureGroup as HTMLElement).queryByRole('link', { name: 'TrueNAS' }),
+    ).toBeNull();
+    expect(
+      within(infrastructureGroup as HTMLElement).getByRole('link', { name: 'vSphere' }),
+    ).toBeTruthy();
+
+    const mobileNav = screen.getByRole('navigation', { name: 'Mobile navigation' });
+    fireEvent.click(
+      within(mobileNav).getByRole('button', { name: 'Switch platform, current Proxmox' }),
+    );
+    const platformMenu = screen.getByRole('menu', { name: 'Switch platform' });
+    expect(
+      within(platformMenu)
+        .getAllByRole('menuitem')
+        .map((item) => item.getAttribute('data-tab-id')),
+    ).toEqual(['proxmox', 'docker', 'vmware', 'standalone', 'availability']);
+  });
+
+  it('does not expose cached platform evidence before navigation admission resolves', () => {
+    renderLayout(
+      [makeResource({ id: 'docker-1', type: 'docker-host', platformType: 'docker' })],
+      '/settings/infrastructure',
+      {
+        proxmox: false,
+        docker: false,
+        kubernetes: false,
+        truenas: false,
+        vmware: false,
+        standalone: false,
+        availability: false,
+      },
+    );
+
+    const desktopNav = screen.getByRole('navigation', { name: 'Primary navigation' });
+    const infrastructureGroup = desktopNav.querySelector('[aria-label="Infrastructure"]');
+    expect(infrastructureGroup).toBeTruthy();
+    expect(within(infrastructureGroup as HTMLElement).queryByRole('link')).toBeNull();
+  });
+
+  it('restores the previous Proxmox route state when returning from another platform tab', async () => {
+    renderLayout(platformResources(), '/proxmox/overview?status=running');
+
+    const mobileNav = screen.getByRole('navigation', { name: 'Mobile navigation' });
+    fireEvent.click(
+      within(mobileNav).getByRole('button', { name: 'Switch platform, current Proxmox' }),
+    );
+    const platformMenu = await screen.findByRole('menu', { name: 'Switch platform' });
+    const rememberedMobileLink = within(platformMenu).getByRole('menuitem', { name: 'Proxmox' });
+    expect(rememberedMobileLink.tagName).toBe('A');
+    expect(rememberedMobileLink).toHaveAttribute('href', '/proxmox/overview?status=running');
+    fireEvent.keyDown(rememberedMobileLink, { key: 'Escape' });
+
+    await fireEvent.click(getInfrastructureLink('Docker'));
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/docker/overview');
+      expect(window.location.search).toBe('');
+    });
+
+    await fireEvent.click(getInfrastructureLink('Proxmox'));
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/proxmox/overview');
+      expect(window.location.search).toBe('?status=running');
+    });
+  });
+
+  it('restores Proxmox route state changed after the page has loaded', async () => {
+    renderLayout(platformResources(), '/proxmox/overview');
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Set Proxmox running filter' }));
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/proxmox/overview');
+      expect(window.location.search).toBe('?status=running');
+    });
+
+    await fireEvent.click(getInfrastructureLink('Docker'));
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/docker/overview');
+      expect(window.location.search).toBe('');
+    });
+
+    await fireEvent.click(getInfrastructureLink('Proxmox'));
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/proxmox/overview');
+      expect(window.location.search).toBe('?status=running');
+    });
+  });
+
+  it('keeps remembered route state scoped to the platform tab that owns it', async () => {
+    renderLayout(platformResources(), '/docker/overview?host=docker-1');
+
+    await fireEvent.click(getInfrastructureLink('Proxmox'));
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/proxmox/overview');
+      expect(window.location.search).toBe('');
+    });
+
+    await fireEvent.click(getInfrastructureLink('Docker'));
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/docker/overview');
+      expect(window.location.search).toBe('?host=docker-1');
+    });
+  });
+
+  it('uses the canonical platform root route when there is no remembered route state', async () => {
+    renderLayout(platformResources(), '/settings/infrastructure');
+
+    await fireEvent.click(getInfrastructureLink('Proxmox'));
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/proxmox/overview');
+      expect(window.location.search).toBe('');
+    });
+  });
+
+  it('keeps connected brand motion on the logo while the wordmark stays static', () => {
+    const { container } = renderLayout();
+
+    const brandLockup = screen.getByTestId('pulse-brand-lockup');
+    expect(brandLockup).toHaveClass('animate-pulse-brand');
+    expect(brandLockup.querySelector('.pulse-brand-logo')).toBeTruthy();
+    const wordmark = brandLockup.querySelector('.pulse-brand-wordmark');
+    expect(wordmark).toHaveTextContent('Pulse');
+    expect(wordmark).not.toHaveClass('animate-pulse-brand');
+    expect(container.querySelector('.animate-pulse-logo')).toBeNull();
+  });
+
+  it('renders entitled custom branding and uses its name in the browser title', () => {
+    updateRuntimeBrandingFromResponse({
+      enabled: true,
+      displayName: 'Acme Operations',
+      logoDataUrl: 'data:image/png;base64,YWJj',
+    });
+
+    renderLayout();
+
+    expect(screen.getByTestId('custom-brand-logo')).toHaveAttribute(
+      'src',
+      'data:image/png;base64,YWJj',
+    );
+    expect(screen.getByText('Acme Operations')).toBeInTheDocument();
+    expect(screen.getByTestId('pulse-brand-lockup')).not.toHaveClass('animate-pulse-brand');
+    expect(document.title).toBe('Settings · Acme Operations');
+  });
+
+  it('renders no Assistant launcher with AI enabled on desktop or phone', () => {
+    renderLayout();
+    expect(screen.queryByRole('button', { name: /Ask Pulse Assistant/ })).toBeNull();
+    cleanup();
+
+    setViewportWidth(390);
+    renderLayout();
+    expect(screen.queryByRole('button', { name: /Ask Pulse Assistant/ })).toBeNull();
+  });
+
+  it('allows mobile header controls to wrap without hiding organization or session actions', () => {
+    setViewportWidth(320);
+    const { container } = renderLayout();
+    expect(container.querySelector('.header')).toHaveClass('flex-wrap', 'sm:flex-nowrap');
+    expect(container.querySelector('.header-controls')).toHaveClass(
+      'max-w-full',
+      'flex-wrap',
+      'sm:flex-nowrap',
+    );
+    expect(screen.getByRole('button', { name: 'Logout' })).toBeInTheDocument();
+  });
+});
+
+describe('AppLayout Issue1650 kiosk scope containment', () => {
+  const KIOSK_TOKEN_SCOPES = ['monitoring:read'];
+  const DOCKER_ONLY_VISIBILITY: PlatformNavigationVisibility = {
+    proxmox: false,
+    docker: true,
+    kubernetes: false,
+    truenas: false,
+    vmware: false,
+    standalone: false,
+    availability: false,
+  };
+
+  const header = (container: HTMLElement) => container.querySelector('.header') as HTMLElement;
+  const headerIsRevealed = (container: HTMLElement) =>
+    header(container).style.transform === 'translateY(0)';
+
+  beforeEach(() => {
+    window.history.replaceState({}, '', '/settings/infrastructure');
+    resetPrimaryNavigationRouteMemory();
+    patrolAttentionMockState.activeCount = 0;
+    aiAvailabilityStore.setEnabled(false);
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    setKioskMode(false);
+    window.sessionStorage.clear();
+  });
+
+  it('treats a monitoring-only token as having no settings access', () => {
+    expect(sessionHasSettingsAccess(KIOSK_TOKEN_SCOPES)).toBe(false);
+    expect(sessionHasSettingsAccess(['monitoring:read', 'settings:read'])).toBe(true);
+    expect(sessionHasSettingsAccess(['*'])).toBe(true);
+    expect(sessionHasSettingsAccess([])).toBe(true);
+    expect(sessionHasSettingsAccess(undefined)).toBe(true);
+  });
+
+  it('keeps kiosk on and peeks the header when a kiosk token presses Escape', () => {
+    vi.useFakeTimers();
+    setKioskMode(true);
+    const { container } = renderLayout(
+      [],
+      '/docker/overview',
+      DOCKER_ONLY_VISIBILITY,
+      KIOSK_TOKEN_SCOPES,
+    );
+
+    // Kiosk shows the header briefly on entry, then hides it.
+    vi.advanceTimersByTime(2000);
+    expect(headerIsRevealed(container)).toBe(false);
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+
+    expect(isKioskMode()).toBe(true);
+    expect(screen.queryByRole('navigation', { name: 'Primary navigation' })).toBeNull();
+    expect(headerIsRevealed(container)).toBe(true);
+
+    // The peek is temporary, exactly like the hover and touch affordances.
+    vi.advanceTimersByTime(3500);
+    expect(headerIsRevealed(container)).toBe(false);
+    expect(isKioskMode()).toBe(true);
+  });
+
+  it('still exits kiosk on Escape for a session that can reach settings', () => {
+    setKioskMode(true);
+    renderLayout([], '/docker/overview', DOCKER_ONLY_VISIBILITY, ['settings:read']);
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+
+    expect(isKioskMode()).toBe(false);
+    expect(screen.getByRole('navigation', { name: 'Primary navigation' })).toBeTruthy();
+  });
+
+  it('redirects a scope-limited session away from settings even when kiosk is off', async () => {
+    setKioskMode(false);
+    renderLayout([], '/settings/infrastructure', DOCKER_ONLY_VISIBILITY, KIOSK_TOKEN_SCOPES);
+
+    expect(isKioskMode()).toBe(false);
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/docker/overview');
+    });
+    const systemGroup = screen
+      .getByRole('navigation', { name: 'Primary navigation' })
+      .querySelector('[aria-label="System"]');
+    expect(within(systemGroup as HTMLElement).queryByRole('link', { name: 'Settings' })).toBeNull();
+  });
+
+  it('redirects a scope-limited session away from Patrol even when kiosk is off', async () => {
+    setKioskMode(false);
+    renderLayout([], '/patrol', DOCKER_ONLY_VISIBILITY, KIOSK_TOKEN_SCOPES);
+
+    expect(isKioskMode()).toBe(false);
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/docker/overview');
+    });
+  });
+
+  it('leaves settings reachable with kiosk off for a session that has settings access', async () => {
+    setKioskMode(false);
+    renderLayout([], '/settings/infrastructure', DOCKER_ONLY_VISIBILITY, ['settings:read']);
+
+    await waitFor(() => {
+      expect(screen.getByRole('navigation', { name: 'Primary navigation' })).toBeTruthy();
+    });
+    expect(window.location.pathname).toBe('/settings/infrastructure');
+  });
+  it('names and disables the actual sign-out control while withdrawal is pending, and restores retry', async () => {
+    const [loggingOut, setLoggingOut] = createSignal(false);
+    renderLayout(
+      [],
+      '/settings/infrastructure',
+      undefined,
+      ['settings:read'],
+      undefined,
+      loggingOut,
+    );
+    expect(screen.getByRole('button', { name: 'Logout' })).not.toBeDisabled();
+    setLoggingOut(true);
+    const pending = screen.getByRole('button', { name: 'Signing out…' });
+    expect(pending).toBeDisabled();
+    expect(pending).toHaveAttribute('aria-busy', 'true');
+    setLoggingOut(false);
+    expect(screen.getByRole('button', { name: 'Logout' })).not.toBeDisabled();
+  });
+});
+
+describe('AppLayout map entry', () => {
+  afterEach(() => {
+    cleanup();
+    setKioskMode(false);
+    window.sessionStorage.clear();
+  });
+
+  it('places Map as the leftmost desktop tab before platform tabs and keeps the header button only below lg', () => {
+    renderLayout(
+      [makeResource({ id: 'pve-node-1', type: 'agent', platformType: 'proxmox-pve' })],
+      '/proxmox/overview',
+    );
+
+    expect(screen.queryByTestId('infrastructure-map-edge-tab')).toBeNull();
+
+    const tabs = screen.getByRole('navigation', { name: 'Primary navigation' });
+    const navTab = within(tabs).getByTestId('infrastructure-map-nav-tab');
+    const proxmoxTab = within(tabs).getByRole('link', { name: 'Proxmox' });
+    expect(navTab).toHaveAttribute('href', '/map');
+    expect(navTab).toHaveAccessibleName('Map');
+    expect(navTab).toHaveTextContent('Map');
+    expect(navTab).not.toHaveAttribute('aria-current');
+    expect(
+      Boolean(navTab.compareDocumentPosition(proxmoxTab) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+    expect(within(tabs).getByTestId('infrastructure-map-nav-divider')).toBeInTheDocument();
+
+    const button = screen.getByTestId('infrastructure-map-header-button');
+    expect(button).toHaveAttribute('href', '/map');
+    expect(button).toHaveAccessibleName('Map');
+    expect(button).toHaveTextContent('Map');
+    expect(button).not.toHaveAttribute('aria-current');
+    expect(button.closest('.header-controls')).toBeNull();
+    expect(button.parentElement).toHaveClass('lg:hidden');
+
+    const brand = screen.getByTestId('pulse-brand-lockup');
+    expect(Boolean(button.compareDocumentPosition(brand) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(
+      true,
+    );
+
+    const mobileNav = screen.getByRole('navigation', { name: 'Mobile navigation' });
+    expect(within(mobileNav).queryByRole('link', { name: 'Map' })).toBeNull();
+  });
+
+  it('still renders the desktop Map tab without a trailing divider when no platform tabs are visible', () => {
+    renderLayout([], '/settings/infrastructure');
+
+    const tabs = screen.getByRole('navigation', { name: 'Primary navigation' });
+    const navTab = within(tabs).getByTestId('infrastructure-map-nav-tab');
+    expect(navTab).toHaveAttribute('href', '/map');
+    expect(within(tabs).queryByTestId('infrastructure-map-nav-divider')).toBeNull();
+  });
+
+  it('marks both desktop Map tab and narrow header button as the current page on /map and preloads on hover/focus', () => {
+    renderLayout([], '/map');
+
+    const navTab = screen.getByTestId('infrastructure-map-nav-tab');
+    const button = screen.getByTestId('infrastructure-map-header-button');
+    expect(navTab).toHaveAttribute('aria-current', 'page');
+    expect(button).toHaveAttribute('aria-current', 'page');
+
+    for (const trigger of [
+      () => fireEvent.mouseEnter(navTab),
+      () => fireEvent.focus(navTab),
+      () => fireEvent.mouseEnter(button),
+      () => fireEvent.focus(button),
+    ]) {
+      preloadRouteModuleMock.mockReset();
+      preloadRouteModuleMock.mockResolvedValue(undefined);
+      trigger();
+      expect(preloadRouteModuleMock).toHaveBeenCalledTimes(1);
+      expect(preloadRouteModuleMock).toHaveBeenCalledWith('/map');
+    }
+  });
+
+  it('hides both map entries with the rest of the navigation in kiosk mode', () => {
+    setKioskMode(true);
+    renderLayout([], '/settings/infrastructure');
+
+    expect(screen.queryByTestId('infrastructure-map-edge-tab')).toBeNull();
+    expect(screen.queryByTestId('infrastructure-map-nav-tab')).toBeNull();
+    expect(screen.queryByTestId('infrastructure-map-header-button')).toBeNull();
+  });
+
+  it('omits a header command palette trigger and keeps decorative nav icons out of tab DOM text', () => {
+    window.history.replaceState({}, '', '/proxmox/overview');
+    const LayoutRoute = () => (
+      <AppLayout
+        connectionStatus={() => ({
+          kind: 'connected',
+          label: 'Connected',
+          detail: 'Connected.',
+          tone: 'healthy',
+        })}
+        lastUpdateText={() => ''}
+        versionInfo={() => null}
+        hasAuth={() => true}
+        needsAuth={() => false}
+        proxyAuthInfo={() => null}
+        handleLogout={() => {}}
+        state={() =>
+          ({
+            activeAlerts: [],
+            resources: [
+              makeResource({ id: 'pve-1', type: 'agent', platformType: 'proxmox-pve' }),
+              makeResource({ id: 'docker-1', type: 'docker-host', platformType: 'docker' }),
+            ],
+          }) as unknown as State
+        }
+        tokenScopes={() => ['settings:read']}
+        organizations={() => []}
+        activeOrgID={() => 'default'}
+        orgsLoading={() => false}
+        organizationListIssue={() => null}
+        onRetryOrganizationList={() => {}}
+        showOrgSwitcher={() => false}
+        onSwitchOrg={() => {}}
+      >
+        <div>Body</div>
+      </AppLayout>
+    );
+    render(() => (
+      <Router>
+        <Route path="/proxmox/overview" component={LayoutRoute} />
+      </Router>
+    ));
+
+    expect(screen.queryByTestId('command-palette-trigger')).toBeNull();
+
+    const desktopNav = screen.getByRole('navigation', { name: 'Primary navigation' });
+    const proxmoxLink = within(desktopNav).getByRole('link', { name: 'Proxmox' });
+    expect(proxmoxLink.textContent?.trim()).toBe('Proxmox');
+    const dockerLink = within(desktopNav).getByRole('link', { name: 'Docker' });
+    expect(dockerLink.textContent?.trim()).toBe('Docker');
+  });
+});

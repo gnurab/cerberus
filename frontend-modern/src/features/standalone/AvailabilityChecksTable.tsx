@@ -1,0 +1,630 @@
+import { t } from '@/i18n';
+import { useRelativeTimeNow } from '@/utils/relativeTimeClock';
+import { A } from '@solidjs/router';
+import {
+  Show,
+  createEffect,
+  createMemo,
+  createResource,
+  createSignal,
+  onCleanup,
+  onMount,
+  type Component,
+  type JSX,
+} from 'solid-js';
+import PlusIcon from 'lucide-solid/icons/plus';
+import { MetadataBadge } from '@/components/shared/MetadataBadge';
+import { FilterSegmentedControl } from '@/components/shared/FilterToolbar';
+import { StatusDot } from '@/components/shared/StatusDot';
+import { TableCell, TableHead, TableRow } from '@/components/shared/Table';
+import {
+  PLATFORM_HEALTH_FILTER_OPTIONS,
+  PlatformResponsiveTableLabel,
+  PlatformTableDurationValue,
+  PlatformTableEmptyState,
+  PlatformTableRelativeTimeValue,
+  PlatformTableToolbar,
+  createPlatformTableFilterState,
+  filterPlatformResources,
+  getPlatformTableCellClassForKind,
+  getPlatformTableHeadClassForKind,
+  type PlatformResourceStatusFilter,
+  PlatformTableShell,
+  PlatformWindowedRows,
+  withPlatformStatusCounts,
+} from '@/features/platformPage/sharedPlatformPage';
+import {
+  PlatformResourceDetailTableRow,
+  PlatformResourceDetailToggleButton,
+  createPlatformResourceDetailState,
+  createPlatformResourceLabelResolver,
+  getPlatformResourceDetailRowClass,
+} from '@/features/platformPage/PlatformResourceDetailTableRow';
+import type { Resource, ResourceAvailabilityMeta } from '@/types/resource';
+import { AvailabilityHistoryAPI, type AvailabilityHistoryRange } from '@/api/availabilityHistory';
+import {
+  getAvailabilityProbeEndpointLabel,
+  getAvailabilityProbePresentation,
+} from '@/utils/availabilityProbePresentation';
+import { getProbeSourceChipLabel, type ProbeAgentOption } from '@/utils/availabilityProbeAgents';
+import { buildAvailabilityTargetAddPath } from '@/components/Settings/availabilitySettingsModel';
+import {
+  getStandaloneResourceStatusIndicator,
+  sortStandaloneResourcesByAttention,
+} from './standalonePageModel';
+import {
+  AVAILABILITY_HISTORY_RANGE_OPTIONS,
+  AvailabilityFleetView,
+  getAvailabilityHistoryRangeMeta,
+  getAvailabilityUptimeCell,
+} from './AvailabilityFleetView';
+
+export type AvailabilityChecksView = 'table' | 'fleet';
+
+// The fleet presentation exists to keep an estate-sized availability list
+// scannable. Small inventories still benefit from the table's extra columns,
+// while 20+ checks match the first scale at which operators have reported the
+// table becoming difficult to scan. An explicit route value always wins so a
+// chosen presentation remains shareable and stable across refreshes.
+export const AVAILABILITY_FLEET_DEFAULT_MIN_CHECKS = 20;
+const AVAILABILITY_VIEW_STORAGE_KEY = 'pulse_availability_checks_view_v1';
+
+export const readSavedAvailabilityChecksView = (): AvailabilityChecksView | undefined => {
+  try {
+    const raw = window.localStorage.getItem(AVAILABILITY_VIEW_STORAGE_KEY);
+    if (raw === 'table' || raw === 'fleet') return raw;
+  } catch {
+    // Ignore storage access restrictions.
+  }
+  return undefined;
+};
+
+export const saveAvailabilityChecksView = (view: AvailabilityChecksView): void => {
+  try {
+    window.localStorage.setItem(AVAILABILITY_VIEW_STORAGE_KEY, view);
+  } catch {
+    // Ignore storage access restrictions.
+  }
+};
+
+export const resolveAvailabilityChecksView = (
+  routeValue: string | string[] | undefined,
+  checkCount: number,
+  savedPreference?: AvailabilityChecksView,
+): AvailabilityChecksView => {
+  const selectedValue = Array.isArray(routeValue) ? routeValue[0] : routeValue;
+  if (selectedValue === 'table' || selectedValue === 'fleet') return selectedValue;
+  if (savedPreference === 'table' || savedPreference === 'fleet') return savedPreference;
+  return checkCount >= AVAILABILITY_FLEET_DEFAULT_MIN_CHECKS ? 'fleet' : 'table';
+};
+
+const settingsLinkClass =
+  'inline-flex min-h-8 items-center justify-center gap-1.5 rounded-md border border-border bg-surface px-2.5 py-1 text-xs font-medium text-base-content transition-colors hover:bg-surface-hover';
+
+const availabilityFor = (resource: Resource): ResourceAvailabilityMeta | undefined =>
+  resource.availability ??
+  (resource.platformData?.availability as ResourceAvailabilityMeta | undefined);
+
+const formatTarget = (resource: Resource): string => {
+  const availability = availabilityFor(resource);
+  if (!availability) return resource.name;
+  return getAvailabilityProbeEndpointLabel(availability) || resource.name;
+};
+
+// "3/2" read as a fraction. Say what it counts and, on hover, when it turns
+// into offline.
+const formatFailures = (
+  availability: ResourceAvailabilityMeta | undefined,
+): { label: string; title?: string } => {
+  const failures = availability?.consecutiveFailures;
+  if (typeof failures !== 'number' || !Number.isFinite(failures) || failures <= 0) {
+    return { label: '—' };
+  }
+  const threshold = availability?.failureThreshold;
+  const title =
+    typeof threshold === 'number' && Number.isFinite(threshold) && threshold > 0
+      ? t(failures === 1 ? 'mach.failuresTitleSg' : 'mach.failuresTitlePl', { failures, threshold })
+      : undefined;
+  return { label: t('mach.failuresInRow', { failures }), title };
+};
+
+const AVAILABILITY_HISTORY_REFRESH_MS = 5 * 60 * 1000;
+const availabilitySearchLabel = () => t('mach.searchChecks');
+
+const UPTIME_TONE_CLASS = {
+  default: 'text-base-content',
+  warning: 'text-amber-700 dark:text-amber-300',
+  danger: 'text-red-600 dark:text-red-300',
+  muted: 'text-muted',
+} as const;
+
+export const AvailabilityChecksTable: Component<{
+  resources: Resource[];
+  emptyIcon: JSX.Element;
+  emptyTitle: string;
+  emptyDescription: string;
+  /** Connected agent hosts, used to name the source of probe-reported results. */
+  probeAgentOptions?: readonly ProbeAgentOption[];
+  view?: AvailabilityChecksView;
+  onViewChange?: (view: AvailabilityChecksView) => void;
+  /** A check a link asked for by id: its detail opens once it has loaded. */
+  focusCheckId?: string;
+  externalSearch?: () => string;
+  onExternalSearchChange?: (value: string) => void;
+  externalStatus?: () => PlatformResourceStatusFilter;
+  onExternalStatusChange?: (status: PlatformResourceStatusFilter) => void;
+  onResetFilters?: () => void;
+  /** When false, hides mutating add controls (for read-only/kiosk sessions). Defaults to true. */
+  canManage?: boolean;
+  /** Hides the secondary Add button inside populated table/fleet headers when the page posture bar owns the primary Add CTA. */
+  hideHeaderAddCheck?: boolean;
+  /** Opens the inline Add check modal instead of navigating to Settings. */
+  onAddCheck?: () => void;
+  /** Optional header action buttons rendered inside each expanded check drawer. */
+  renderDetailActions?: (resource: Resource) => JSX.Element;
+  /** Incrementing this counter triggers an immediate availability history refresh. */
+  historyRefreshToken?: number;
+}> = (props) => {
+  const now = useRelativeTimeNow();
+  const canManage = () => props.canManage !== false;
+  let checks: HTMLDivElement | undefined;
+  let addCheck: HTMLElement | undefined;
+  const getFleetFocusFallback = () => {
+    if (addCheck?.isConnected) return addCheck;
+    if (checks?.isConnected) {
+      return (
+        checks.querySelector<HTMLInputElement>(
+          `input[aria-label="${availabilitySearchLabel()}"]`,
+        ) ?? undefined
+      );
+    }
+  };
+  const tableState = createPlatformTableFilterState({
+    resources: () => props.resources,
+    initialStatus: 'all' as PlatformResourceStatusFilter,
+    filter: (resources, search, status) =>
+      filterPlatformResources(resources, search, status, (resource) => {
+        const variant = getStandaloneResourceStatusIndicator(resource, now()).variant;
+        if (variant === 'success') return 'online';
+        if (variant === 'danger') return 'offline';
+        return 'degraded';
+      }),
+    externalSearch: props.externalSearch,
+    onExternalSearchChange: props.onExternalSearchChange,
+    externalStatus: props.externalStatus,
+    onExternalStatusChange: props.onExternalStatusChange,
+  });
+  const resetFilters = () => {
+    if (props.onResetFilters) {
+      props.onResetFilters();
+      return;
+    }
+    tableState.resetFilters();
+  };
+  const orderedChecks = createMemo(() => {
+    const sorted = sortStandaloneResourcesByAttention(tableState.filtered(), now());
+    // A check a link asked for leads the table, so its row is on screen and
+    // inside the window of rows that are drawn at all.
+    const asked = props.focusCheckId;
+    const index = asked ? sorted.findIndex((resource) => resource.id === asked) : -1;
+    if (index <= 0) return sorted;
+    return [sorted[index], ...sorted.slice(0, index), ...sorted.slice(index + 1)];
+  });
+  const [historyRange, setHistoryRange] = createSignal<AvailabilityHistoryRange>('24h');
+  const historyRangeMeta = createMemo(() => getAvailabilityHistoryRangeMeta(historyRange()));
+  const historyTargetIDs = createMemo(() =>
+    props.resources
+      .map((resource) => availabilityFor(resource)?.targetId)
+      .filter((targetID): targetID is string => Boolean(targetID)),
+  );
+  // The table's Uptime column and the fleet view read the same history window.
+  const historySource = createMemo(() =>
+    historyTargetIDs().length > 0
+      ? `${historyRange()}\u0000${props.historyRefreshToken ?? 0}\u0000${historyTargetIDs().join('\u0000')}`
+      : undefined,
+  );
+  const [history, historyActions] = createResource(historySource, async () => {
+    const range = historyRange();
+    try {
+      return {
+        response: await AvailabilityHistoryAPI.batch(historyTargetIDs(), range),
+        error: undefined,
+      };
+    } catch (error) {
+      return {
+        response: undefined,
+        error: error instanceof Error ? error.message : t('mach.historyIsUnavailable'),
+      };
+    }
+  });
+  // Uptime moves as probes run, and a failed read should not stick: refresh
+  // the shared history on a slow cadence while the table is mounted.
+  onMount(() => {
+    const timer = window.setInterval(() => {
+      if (historySource()) void historyActions.refetch();
+    }, AVAILABILITY_HISTORY_REFRESH_MS);
+    onCleanup(() => window.clearInterval(timer));
+  });
+  const historyByTarget = createMemo(
+    () => new Map((history()?.response?.targets ?? []).map((target) => [target.targetId, target])),
+  );
+  const drawer = createPlatformResourceDetailState({ idPrefix: 'availability-check-detail' });
+  const resolveResourceLabel = createPlatformResourceLabelResolver(() => props.resources);
+  // A link from the map or an alert names one check. Open it once, when it
+  // has arrived, and leave the owner free to close it afterwards.
+  let focusedCheckId = '';
+  createEffect(() => {
+    const id = props.focusCheckId;
+    if (!id) {
+      // The link is gone from the address, so the same one can be followed again.
+      focusedCheckId = '';
+      return;
+    }
+    if (id === focusedCheckId) return;
+    // Only a check among the rows shown has a detail to open. One a filter
+    // hides waits here until the filter lets it through.
+    const check = orderedChecks().find((resource) => resource.id === id);
+    if (!check) return;
+    focusedCheckId = id;
+    drawer.open(check);
+    // It leads the table, so the top of the table is where it is. A page
+    // that was already scrolled is brought back there, where its row is
+    // among the ones drawn.
+    queueMicrotask(() => {
+      document
+        .querySelector('[data-availability-check-row]')
+        ?.closest('table')
+        ?.scrollIntoView?.({ block: 'start' });
+    });
+  });
+
+  const renderAddCheckControl = (withRef = false) => (
+    <Show when={canManage()}>
+      <Show
+        when={props.onAddCheck}
+        fallback={
+          <A
+            ref={(el) => {
+              if (withRef) addCheck = el;
+            }}
+            href={buildAvailabilityTargetAddPath('service')}
+            class={settingsLinkClass}
+          >
+            <PlusIcon class="h-3.5 w-3.5" />
+            {t('availui.addCheck')}
+          </A>
+        }
+      >
+        {(onAddCheck) => (
+          <button
+            ref={(el) => {
+              if (withRef) addCheck = el;
+            }}
+            type="button"
+            class={settingsLinkClass}
+            onClick={() => onAddCheck()()}
+            data-testid="availability-add-check-button"
+          >
+            <PlusIcon class="h-3.5 w-3.5" />
+            {t('availui.addCheck')}
+          </button>
+        )}
+      </Show>
+    </Show>
+  );
+
+  return (
+    <Show
+      when={props.resources.length > 0}
+      fallback={
+        <PlatformTableEmptyState
+          icon={props.emptyIcon}
+          title={props.emptyTitle}
+          description={props.emptyDescription}
+          actions={renderAddCheckControl(true)}
+        />
+      }
+    >
+      <div ref={checks} class="space-y-3">
+        <PlatformTableToolbar
+          search={tableState.search}
+          onSearchChange={tableState.setSearch}
+          searchPlaceholder={availabilitySearchLabel()}
+          searchSuggestions={tableState.searchSuggestions}
+          status={tableState.status()}
+          onStatusChange={tableState.setStatus}
+          statusOptions={withPlatformStatusCounts(
+            PLATFORM_HEALTH_FILTER_OPTIONS,
+            tableState.countForStatus,
+          )}
+          visible={tableState.visible()}
+          total={tableState.total()}
+          rowNoun={t('mach.checksNoun')}
+          hasActiveFilters={tableState.hasActiveFilters()}
+          onResetFilters={resetFilters}
+          leadingControls={
+            <FilterSegmentedControl
+              aria-label={t('mach.presentationAria')}
+              value={props.view ?? 'table'}
+              onChange={(value) => props.onViewChange?.(value as AvailabilityChecksView)}
+              options={[
+                { value: 'table', label: t('mach.viewTable') },
+                { value: 'fleet', label: t('mach.viewFleet') },
+              ]}
+            />
+          }
+        />
+
+        <Show
+          when={tableState.filtered().length > 0}
+          fallback={
+            <PlatformTableEmptyState
+              icon={props.emptyIcon}
+              title={t('mach.noChecksMatch')}
+              description={t('mach.noChecksMatchDesc')}
+            />
+          }
+        >
+          <Show
+            when={(props.view ?? 'table') === 'table'}
+            fallback={
+              <AvailabilityFleetView
+                resources={orderedChecks()}
+                historyByTarget={historyByTarget()}
+                historyLoading={history.loading}
+                historyError={history()?.error}
+                historyRange={historyRange()}
+                onHistoryRangeChange={setHistoryRange}
+                probeAgentOptions={props.probeAgentOptions}
+                onRetryHistory={() => void historyActions.refetch()}
+                getFocusFallback={getFleetFocusFallback}
+                headerActions={props.hideHeaderAddCheck ? undefined : renderAddCheckControl()}
+                renderDetailActions={props.renderDetailActions}
+              />
+            }
+          >
+            <PlatformTableShell
+              title={t('mach.availabilityChecks')}
+              actions={
+                <div class="flex flex-wrap items-center justify-end gap-2">
+                  <FilterSegmentedControl
+                    aria-label={t('mach.historyWindow')}
+                    value={historyRange()}
+                    onChange={(value) => setHistoryRange(value as AvailabilityHistoryRange)}
+                    options={AVAILABILITY_HISTORY_RANGE_OPTIONS.map((option) => ({
+                      value: option.value,
+                      label: option.label,
+                    }))}
+                  />
+                  <Show when={!props.hideHeaderAddCheck}>{renderAddCheckControl()}</Show>
+                </div>
+              }
+              tableClass="min-w-full table-fixed text-xs md:min-w-[900px]"
+              header={
+                <>
+                  <TableHead
+                    class={`${getPlatformTableHeadClassForKind('name')} platform-table-mobile-w-30 md:w-[20%]`}
+                  >
+                    {t('mach.colCheck')}
+                  </TableHead>
+                  <TableHead
+                    class={`${getPlatformTableHeadClassForKind('text')} platform-table-phone-hidden platform-table-mobile-w-15 md:w-[12%]`}
+                  >
+                    {t('mach.colMethod')}
+                  </TableHead>
+                  <TableHead
+                    class={`${getPlatformTableHeadClassForKind('text')} platform-table-phone-hidden platform-table-mobile-w-25 md:w-[22%]`}
+                  >
+                    {t('mach.colTarget')}
+                  </TableHead>
+                  <TableHead
+                    class={`${getPlatformTableHeadClassForKind('numeric-value')} platform-table-mobile-w-15 md:w-[12%]`}
+                  >
+                    {t('mach.colResult')}
+                  </TableHead>
+                  <TableHead
+                    class={`${getPlatformTableHeadClassForKind('numeric-value')} hidden lg:table-cell lg:w-[9%]`}
+                    title={historyRangeMeta().headerTitle}
+                  >
+                    {historyRangeMeta().columnLabel}
+                  </TableHead>
+                  <TableHead
+                    class={`${getPlatformTableHeadClassForKind('numeric-value')} platform-table-mobile-w-15 md:w-[10%]`}
+                  >
+                    <PlatformResponsiveTableLabel
+                      compact={t('mach.colSeen')}
+                      full={t('mach.colChecked')}
+                    />
+                  </TableHead>
+                  <TableHead
+                    class={`${getPlatformTableHeadClassForKind('numeric-value')} hidden lg:table-cell lg:w-[10%]`}
+                  >
+                    {t('mach.colLastHealthy')}
+                  </TableHead>
+                  <TableHead
+                    class={`${getPlatformTableHeadClassForKind('numeric-value')} hidden lg:table-cell lg:w-[8%]`}
+                  >
+                    {t('mach.colFailures')}
+                  </TableHead>
+                  <TableHead
+                    class={`${getPlatformTableHeadClassForKind('numeric-value')} hidden 2xl:table-cell 2xl:w-[7%]`}
+                  >
+                    {t('mach.colInterval')}
+                  </TableHead>
+                </>
+              }
+              body={
+                <PlatformWindowedRows items={orderedChecks} estimatedRowHeight={32}>
+                  {(check) => {
+                    const availability = () => availabilityFor(check);
+                    const probe = () => getAvailabilityProbePresentation(check, new Date(now()));
+                    const indicator = () => getStandaloneResourceStatusIndicator(check, now());
+                    const method = () =>
+                      probe()?.methodLabel ?? availability()?.protocol ?? t('mach.probe');
+                    const result = () => probe()?.resultLabel ?? indicator().label;
+                    const target = () => formatTarget(check);
+                    const probeSource = () =>
+                      (availability()?.locations?.length ?? 0) > 1
+                        ? t('mach.locationsReporting', {
+                            reporting: availability()?.reportingLocations ?? 0,
+                            expected:
+                              availability()?.expectedLocations ??
+                              availability()?.locations?.length ??
+                              0,
+                          })
+                        : getProbeSourceChipLabel(
+                            props.probeAgentOptions ?? [],
+                            availability()?.probeAgentId,
+                          );
+                    const detailRowId = () => drawer.detailRowId(check);
+                    const isExpanded = () => drawer.isExpanded(check);
+
+                    return (
+                      <>
+                        <TableRow
+                          data-availability-check-row={check.id}
+                          class={`${getPlatformResourceDetailRowClass(isExpanded())} text-[11px] sm:text-xs`}
+                          onClick={() => drawer.toggle(check)}
+                        >
+                          <TableCell class={getPlatformTableCellClassForKind('name')}>
+                            <div class="flex min-w-0 items-center gap-2">
+                              <PlatformResourceDetailToggleButton
+                                expanded={isExpanded()}
+                                resourceLabel={check.name}
+                                controlsId={detailRowId()}
+                                onToggle={() => drawer.toggle(check)}
+                              />
+                              <StatusDot
+                                size="sm"
+                                variant={indicator().variant}
+                                title={indicator().label}
+                                ariaHidden
+                              />
+                              <span
+                                class="truncate font-semibold text-base-content"
+                                title={check.name}
+                              >
+                                {check.name}
+                              </span>
+                            </div>
+                          </TableCell>
+                          {/* On a phone the check name needs the room; the method
+                              and target stay in the row drawer. */}
+                          <TableCell
+                            class={`${getPlatformTableCellClassForKind('text')} platform-table-phone-hidden text-base-content`}
+                          >
+                            <span class="block truncate" title={method()}>
+                              {method()}
+                            </span>
+                          </TableCell>
+                          <TableCell
+                            class={`${getPlatformTableCellClassForKind('text')} platform-table-phone-hidden text-base-content`}
+                          >
+                            <span class="block truncate" title={target()}>
+                              {target()}
+                            </span>
+                          </TableCell>
+                          <TableCell
+                            class={`${getPlatformTableCellClassForKind('numeric-value')} text-base-content`}
+                          >
+                            {/* One line, as the table windows rows at a single
+                                height: the result stays whole at the right edge
+                                and the probe source takes what room is left,
+                                truncating with its full text on hover. */}
+                            <div class="flex min-w-0 items-center justify-end gap-1">
+                              <Show when={probeSource()}>
+                                {(sourceLabel) => (
+                                  <MetadataBadge
+                                    tone="muted"
+                                    size="xs"
+                                    appearance="outline"
+                                    class="min-w-0"
+                                    title={sourceLabel()}
+                                    data-availability-probe-source={availability()?.probeAgentId}
+                                  >
+                                    <span class="truncate">{sourceLabel()}</span>
+                                  </MetadataBadge>
+                                )}
+                              </Show>
+                              <span
+                                class={`shrink-0 ${probe()?.toneClassName ?? ''}`}
+                                title={probe()?.detailLabel}
+                              >
+                                {result()}
+                              </span>
+                            </div>
+                          </TableCell>
+                          <TableCell
+                            class={`${getPlatformTableCellClassForKind('numeric-value')} hidden tabular-nums lg:table-cell`}
+                          >
+                            {(() => {
+                              const uptime = getAvailabilityUptimeCell(
+                                historyByTarget().get(availability()?.targetId ?? ''),
+                                historyRange(),
+                              );
+                              return (
+                                <span
+                                  class={UPTIME_TONE_CLASS[uptime.tone]}
+                                  title={uptime.title}
+                                  data-availability-uptime
+                                >
+                                  {uptime.label}
+                                </span>
+                              );
+                            })()}
+                          </TableCell>
+                          <TableCell
+                            class={`${getPlatformTableCellClassForKind('numeric-value')} text-base-content`}
+                          >
+                            <PlatformTableRelativeTimeValue
+                              value={availability()?.lastChecked}
+                              emptyText={t('mach.notChecked')}
+                            />
+                          </TableCell>
+                          <TableCell
+                            class={`${getPlatformTableCellClassForKind('numeric-value')} hidden text-base-content lg:table-cell`}
+                          >
+                            <PlatformTableRelativeTimeValue
+                              value={availability()?.lastSuccess}
+                              emptyText={t('mach.never')}
+                            />
+                          </TableCell>
+                          <TableCell
+                            class={`${getPlatformTableCellClassForKind('numeric-value')} hidden text-base-content lg:table-cell`}
+                          >
+                            <span title={formatFailures(availability()).title}>
+                              {formatFailures(availability()).label}
+                            </span>
+                          </TableCell>
+                          <TableCell
+                            class={`${getPlatformTableCellClassForKind('numeric-value')} hidden text-base-content 2xl:table-cell`}
+                          >
+                            <PlatformTableDurationValue
+                              seconds={availability()?.pollIntervalSeconds}
+                            />
+                          </TableCell>
+                        </TableRow>
+                        <PlatformResourceDetailTableRow
+                          resource={check}
+                          statusIndicator={indicator()}
+                          open={isExpanded()}
+                          detailRowId={detailRowId()}
+                          colSpan={9}
+                          resolveResourceLabel={resolveResourceLabel}
+                          headerActions={props.renderDetailActions?.(check)}
+                          onClose={() => drawer.close(check)}
+                        />
+                      </>
+                    );
+                  }}
+                </PlatformWindowedRows>
+              }
+            />
+          </Show>
+        </Show>
+      </div>
+    </Show>
+  );
+};
+
+export default AvailabilityChecksTable;

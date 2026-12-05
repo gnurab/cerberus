@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+"""Collects what the Cerberus overview shows beyond Proxmox and Docker:
+
+  * databases  - SQLite files and database services inside the containers,
+                 plus database containers on Docker hosts
+  * sites      - every HTTPS site nginx serves: reachable, response time,
+                 certificate expiry, where it is proxied to
+  * guests     - internal address of each container
+
+Runs as root from cerberus-collect.timer and writes one JSON file that the
+Cerberus service (unprivileged) only reads. Nothing here changes a guest.
+"""
+import json
+import os
+import re
+import subprocess
+import time
+
+OUT_DIR = "/run/cerberus-collect"
+OUT = os.path.join(OUT_DIR, "status.json")
+SEARCH_ROOTS = "/srv /opt /home /var/www /var/lib/app /data"
+SKIP = ("/venv/", "/.venv/", "/browsers/", "/.local/", "/.cache/", "/node_modules/", "/backups/",
+        "/site-packages/", "/__pycache__/", "/.git/")
+DB_SERVICES = {
+    "postgresql": "PostgreSQL", "mariadb": "MariaDB", "mysql": "MySQL",
+    "redis-server": "Redis", "mongod": "MongoDB",
+}
+DB_IMAGES = (("postgres", "PostgreSQL"), ("mariadb", "MariaDB"), ("mysql", "MySQL"),
+             ("redis", "Redis"), ("mongo", "MongoDB"), ("valkey", "Valkey"))
+
+
+def run(cmd, timeout=20):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout).stdout
+    except (subprocess.SubprocessError, OSError):
+        return ""
+
+
+# One shell script per container: list candidate SQLite files, database
+# services and (if present) Docker containers. Output is line based.
+PROBE = r"""
+for f in $(find %(roots)s -xdev -type f \( -name '*.db' -o -name '*.sqlite' -o -name '*.sqlite3' \) -size +8k 2>/dev/null | head -200); do
+  [ "$(head -c 15 "$f" 2>/dev/null)" = "SQLite format 3" ] || continue
+  wal=0; [ -f "$f-wal" ] && wal=$(stat -c %%s "$f-wal")
+  tables=-1
+  command -v sqlite3 >/dev/null 2>&1 && tables=$(sqlite3 -readonly "file:$f?mode=ro" "select count(*) from sqlite_master where type='table'" 2>/dev/null || echo -1)
+  backup=""; d=$(dirname "$f"); [ -f "$d/.letzte-sicherung" ] && backup=$(cut -d'|' -f1 "$d/.letzte-sicherung")
+  echo "SQLITE|$f|$(stat -c '%%s|%%Y' "$f")|$wal|$tables|$backup"
+done
+for s in %(services)s; do
+  st=$(systemctl is-active "$s" 2>/dev/null); [ "$st" = "active" ] && echo "SERVICE|$s"
+done
+command -v docker >/dev/null 2>&1 && docker ps -a --format 'DOCKER|{{.Names}}|{{.Image}}|{{.State}}' 2>/dev/null
+true
+""" % {"roots": SEARCH_ROOTS, "services": " ".join(DB_SERVICES)}
+
+
+def guests():
+    out = []
+    for line in run(["pct", "list"]).splitlines()[1:]:
+        parts = line.split()
+        if len(parts) < 3:
+            continue
+        vmid, status, name = parts[0], parts[1], parts[-1]
+        ip = ""
+        m = re.search(r"ip=([0-9.]+)", run(["pct", "config", vmid]))
+        if m:
+            ip = m.group(1)
+        out.append({"vmid": int(vmid), "name": name, "status": status, "ip": ip})
+    return out
+
+
+def databases(guest_list):
+    found = []
+    for g in guest_list:
+        if g["status"] != "running":
+            continue
+        for line in run(["pct", "exec", str(g["vmid"]), "--", "sh", "-c", PROBE], timeout=40).splitlines():
+            p = line.split("|")
+            if p[0] == "SQLITE" and len(p) >= 7:
+                path = p[1]
+                if any(s in path for s in SKIP):
+                    continue
+                found.append({
+                    "kind": "SQLite", "name": os.path.basename(path), "path": path,
+                    "guest": g["name"], "vmid": g["vmid"],
+                    "size": int(p[2]) + int(p[4] or 0), "modified": int(p[3]),
+                    "tables": int(p[5]) if p[5].lstrip("-").isdigit() else -1,
+                    "lastBackup": p[6], "state": "ok",
+                })
+            elif p[0] == "SERVICE" and len(p) >= 2:
+                found.append({"kind": DB_SERVICES.get(p[1], p[1]), "name": p[1], "path": "Dienst",
+                              "guest": g["name"], "vmid": g["vmid"], "state": "läuft"})
+            elif p[0] == "DOCKER" and len(p) >= 4:
+                image = p[2].lower()
+                for needle, label in DB_IMAGES:
+                    if re.search(r"(^|/)%s[:@]|(^|/)%s$" % (needle, needle), image):
+                        found.append({"kind": label, "name": p[1], "path": "Docker: " + p[2],
+                                      "guest": g["name"], "vmid": g["vmid"],
+                                      "state": "läuft" if p[3] == "running" else p[3]})
+                        break
+    found.sort(key=lambda d: (d["guest"], d["name"]))
+    return found
+
+
+def sites(guest_list):
+    by_ip = {g["ip"]: g["name"] for g in guest_list if g["ip"]}
+    conf = run(["nginx", "-T"], timeout=15)
+    out, seen = [], set()
+    # Split into server blocks; good enough for the flat configs used here.
+    for block in re.split(r"\n\s*server\s*\{", conf)[1:]:
+        if "listen 443" not in block:
+            continue
+        names = re.search(r"server_name\s+([^;]+);", block)
+        if not names:
+            continue
+        cert = re.search(r"ssl_certificate\s+([^;]+);", block)
+        proxy = re.search(r"proxy_pass\s+https?://([0-9.]+)(?::(\d+))?", block)
+        for host in names.group(1).split():
+            if host == "_" or host in seen:
+                continue
+            seen.add(host)
+            target = "dieser Server"
+            if proxy:
+                target = by_ip.get(proxy.group(1), "Cerberus" if proxy.group(1) == "127.0.0.1" else proxy.group(1))
+            res = run(["curl", "-sk", "-o", "/dev/null", "-m", "6", "-w", "%{http_code} %{time_total}",
+                       "--resolve", "%s:443:127.0.0.1" % host, "https://%s/" % host], timeout=10).split()
+            code = int(res[0]) if res and res[0].isdigit() else 0
+            ms = int(float(res[1]) * 1000) if len(res) > 1 else 0
+            days = None
+            if cert:
+                end = run(["openssl", "x509", "-in", cert.group(1).strip(), "-noout", "-enddate"]).strip()
+                if "=" in end:
+                    try:
+                        days = int((time.mktime(time.strptime(end.split("=", 1)[1], "%b %d %H:%M:%S %Y %Z")) - time.time()) // 86400)
+                    except ValueError:
+                        days = None
+            out.append({"host": host, "target": target, "status": code, "ok": 200 <= code < 500,
+                        "ms": ms, "certDays": days})
+    out.sort(key=lambda s: (s["host"].count("."), s["host"]))
+    return out
+
+
+def forwards(guest_list):
+    by_ip = {g["ip"]: g["name"] for g in guest_list if g["ip"]}
+    out = []
+    for line in run(["iptables", "-t", "nat", "-S", "PREROUTING"]).splitlines():
+        m = re.search(r"--dport (\d+) .*--to-destination ([0-9.]+):(\d+)", line)
+        if m:
+            out.append({"port": int(m.group(1)), "ip": m.group(2), "targetPort": int(m.group(3)),
+                        "guest": by_ip.get(m.group(2), "")})
+    out.sort(key=lambda f: f["port"])
+    return out
+
+
+def security():
+    active = lambda unit: run(["systemctl", "is-active", unit]).strip() == "active"
+    banned = 0
+    if active("fail2ban"):
+        for jail in re.findall(r"Jail list:\s*(.*)", run(["fail2ban-client", "status"])):
+            for name in [j.strip() for j in jail.split(",") if j.strip()]:
+                m = re.search(r"Currently banned:\s*(\d+)", run(["fail2ban-client", "status", name]))
+                banned += int(m.group(1)) if m else 0
+    sshd = run(["sshd", "-T"])
+    return {
+        "firewall": active("cerberus-firewall") and "cerberus_fw" in run(["nft", "list", "tables"]),
+        "fail2ban": active("fail2ban"), "banned": banned,
+        "twoFactor": os.path.exists("/var/lib/cerberus-gate/enabled") and active("cerberus-gate"),
+        "sshPassword": "passwordauthentication yes" in sshd,
+    }
+
+
+def main():
+    started = time.time()
+    g = guests()
+    data = {"collected": int(started), "guests": g, "databases": databases(g), "sites": sites(g),
+            "forwards": forwards(g), "security": security()}
+    data["took"] = round(time.time() - started, 2)
+    os.makedirs(OUT_DIR, mode=0o755, exist_ok=True)
+    tmp = OUT + ".tmp"
+    with open(tmp, "w") as fh:
+        json.dump(data, fh)
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, OUT)
+
+
+if __name__ == "__main__":
+    main()

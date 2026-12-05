@@ -1,0 +1,2313 @@
+import {
+  For,
+  Show,
+  createEffect,
+  createMemo,
+  createSignal,
+  on,
+  onCleanup,
+  onMount,
+} from 'solid-js';
+import ActivityIcon from 'lucide-solid/icons/activity';
+import DownloadIcon from 'lucide-solid/icons/download';
+import EyeOffIcon from 'lucide-solid/icons/eye-off';
+import GlobeIcon from 'lucide-solid/icons/globe';
+import MapIcon from 'lucide-solid/icons/map';
+import NetworkIcon from 'lucide-solid/icons/network';
+import RotateCcwIcon from 'lucide-solid/icons/rotate-ccw';
+import SearchIcon from 'lucide-solid/icons/search';
+import TriangleAlertIcon from 'lucide-solid/icons/triangle-alert';
+import XIcon from 'lucide-solid/icons/x';
+import ZoomInIcon from 'lucide-solid/icons/zoom-in';
+import ZoomOutIcon from 'lucide-solid/icons/zoom-out';
+import {
+  recordInfrastructureMapExport,
+  recordInfrastructureMapOpen,
+} from '@/api/infrastructureMapActivity';
+import { Button, ButtonLink } from '@/components/shared/Button';
+import { EmptyState } from '@/components/shared/EmptyState';
+import { FilterButtonGroup } from '@/components/shared/FilterButtonGroup';
+import { FeaturePreviewTag } from '@/components/FeatureRelease';
+import { PageHeader } from '@/components/shared/PageHeader';
+import { StatusDot } from '@/components/shared/StatusDot';
+import { showPressedTooltip } from '@/components/shared/Tooltip';
+import { buildAvailabilityTargetAddPath } from '@/components/Settings/availabilitySettingsModel';
+import { buildInfrastructureWorkspacePath } from '@/components/Settings/infrastructureWorkspaceModel';
+import { useDarkMode } from '@/contexts/appRuntime';
+import { useKioskMode } from '@/hooks/useKioskMode';
+import { buildResourcePagePath } from '@/features/platformNavigation/resourcePagePath';
+import { useObservedElementWidth } from '@/hooks/useObservedElementWidth';
+import { useResources } from '@/hooks/useResources';
+import {
+  sessionCanReadAvailabilitySettings,
+  sessionCanReadInfrastructureSettings,
+} from '@/stores/sessionSettingsCapabilities';
+import { MAP_DOC_URL } from '@/utils/docsLinks';
+import { formatBytes, formatSpeed } from '@/utils/format';
+import type { StatusIndicatorVariant } from '@/utils/status';
+import { showError, showSuccess } from '@/utils/toast';
+import './infrastructureMap.css';
+import {
+  formatBackupAge,
+  formatCompactUptime,
+  InfrastructureMapDrawer,
+} from './InfrastructureMapDrawer';
+import {
+  fitServiceDiagram,
+  flowServiceDiagram,
+  MAP_READABLE_SCALE,
+} from './infrastructureMapDiagram';
+import {
+  downloadMapImage,
+  resolveDiagramTileLimit,
+  resolveMapPalette,
+} from './infrastructureMapExport';
+import { formatLiveActivitySubtitle, tileActivityTier } from './infrastructureMapHostDiagram';
+import {
+  isMapMoveKey,
+  MAP_NAMES_ITEM_LIMIT,
+  nextMapHitIndex,
+  resolveDefaultMapDensity,
+  type MapDensity,
+  type MapHit,
+  type MapInspectTarget,
+  type MapLayoutMode,
+  type MapNetworkTone,
+} from './infrastructureMapLayout';
+import {
+  anonymizeInfrastructureMapModel,
+  buildInfrastructureMapModel,
+  isSampleTimestampExpired,
+  MAP_LINK_SATURATED_PERCENT,
+  MAP_LIVE_SAMPLE_MAX_AGE_MS,
+  MAP_TRAFFIC_ACTIVE_BYTES,
+} from './infrastructureMapModel';
+import {
+  applyMapSpotlight,
+  MAP_HIT_ATTRIBUTE,
+  MAP_INSPECT_ATTRIBUTE,
+  MAP_PAGE_PALETTES,
+  MAP_RINGS_ATTRIBUTE,
+  renderMapLinkRings,
+  renderMapNetworkRings,
+  renderMapSceneBody,
+  renderMapTappedTile,
+} from './infrastructureMapRender';
+import {
+  buildServiceDiagram,
+  collectActiveTrafficTiles,
+  countDiagramResources,
+  formatMapLatency,
+  formatMapLinkSpeed,
+  type DiagramNetwork,
+  type DiagramTile,
+  type ServiceDiagramFilter,
+} from './infrastructureMapServices';
+
+// The same dots the tiles carry, drawn with the shared status dot.
+const LEGEND: Array<[StatusIndicatorVariant, string]> = [
+  ['success', 'Healthy'],
+  ['warning', 'Needs attention'],
+  ['danger', 'Critical'],
+  ['muted', 'Not reporting'],
+];
+
+const DENSITY_OPTIONS: Array<{ value: MapDensity; label: string; title: string }> = [
+  { value: 'names', label: 'Names', title: 'Write the name of every guest and container' },
+  { value: 'marks', label: 'Compact', title: 'Draw each guest and container as its icon only' },
+];
+
+const LAYOUT_OPTIONS: Array<{
+  value: MapLayoutMode;
+  label: string;
+  compactLabel: string;
+  title: string;
+}> = [
+  {
+    value: 'hosts',
+    label: 'By host',
+    compactLabel: 'Hosts',
+    title: 'Group guests, stacks, and storage inside each host',
+  },
+  {
+    value: 'roles',
+    label: 'By role',
+    compactLabel: 'Roles',
+    title: 'Group services by purpose across the estate',
+  },
+];
+
+// What the page keeps below the drawing: the panel's padding and one line of
+// legend. The navigation bar fixed to the bottom of a window that is not
+// wide, and any further lines the legend wraps to, are measured.
+const SPACE_BELOW = 60;
+const LEGEND_LINE = 16;
+// The bar publishes its own height, and 0 where it is not shown.
+const NAV_HEIGHT_VARIABLE = '--pulse-mobile-nav-height';
+const MIN_MAP_HEIGHT = 240;
+// Narrower than this is a phone. There the map is drawn at full size in one
+// column and the page scrolls, as every page on a phone does: fitted to one
+// screen, a large estate's tiles are 13px and its text 4px.
+const PHONE_WINDOW = 768;
+
+const MIN_ZOOM = 1;
+const MAX_ZOOM = 4;
+const ZOOM_STEP = 0.25;
+const DRAG_THRESHOLD_PX = 4;
+
+// The name a new check for the gateway starts with. The owner can change it.
+const UNMONITORED_CHECK_NAME = 'Gateway';
+
+export const INFRASTRUCTURE_MAP_PREFS_KEY = 'pulse.infrastructureMap.prefs';
+
+interface InfrastructureMapPrefs {
+  layoutMode?: MapLayoutMode;
+  density?: MapDensity;
+  liveTraffic?: boolean;
+}
+
+const readInitialMapPrefs = (): {
+  layoutMode: MapLayoutMode;
+  densityChoice: MapDensity | null;
+  liveTraffic: boolean;
+} => {
+  const defaults = {
+    layoutMode: 'hosts' as MapLayoutMode,
+    densityChoice: null as MapDensity | null,
+    liveTraffic: true,
+  };
+  if (typeof localStorage === 'undefined') return defaults;
+  try {
+    const raw = localStorage.getItem(INFRASTRUCTURE_MAP_PREFS_KEY);
+    if (!raw) return defaults;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return defaults;
+    const record = parsed as Record<string, unknown>;
+    return {
+      layoutMode:
+        record.layoutMode === 'hosts' || record.layoutMode === 'roles'
+          ? record.layoutMode
+          : defaults.layoutMode,
+      densityChoice:
+        record.density === 'names' || record.density === 'marks'
+          ? record.density
+          : defaults.densityChoice,
+      liveTraffic:
+        typeof record.liveTraffic === 'boolean' ? record.liveTraffic : defaults.liveTraffic,
+    };
+  } catch {
+    return defaults;
+  }
+};
+
+const formatNetTelemetry = (rxBytes?: number, txBytes?: number): string => {
+  if (rxBytes === undefined && txBytes === undefined) return '';
+  const rx = rxBytes ?? 0;
+  const tx = txBytes ?? 0;
+  const total = rx + tx;
+  if (total <= 0) return '';
+  if (total < 1024) return 'Net <1 KB/s';
+  return `Net ↓ ${formatSpeed(rx)} ↑ ${formatSpeed(tx)}`;
+};
+
+const formatDiskTelemetry = (readBytes?: number, writeBytes?: number): string => {
+  if (readBytes === undefined && writeBytes === undefined) return '';
+  const read = readBytes ?? 0;
+  const write = writeBytes ?? 0;
+  const total = read + write;
+  if (total <= 0) return '';
+  if (total < 1024) return 'Disk <1 KB/s';
+  if (read > 0 && write > 0) return `Disk R ${formatSpeed(read)} W ${formatSpeed(write)}`;
+  if (read > 0) return `Disk R ${formatSpeed(read)}`;
+  return `Disk W ${formatSpeed(write)}`;
+};
+
+const formatDockerNetworks = (networks?: string[]): string => {
+  if (!networks?.length) return '';
+  const shown = networks.slice(0, 2).join(', ');
+  const extra = networks.length > 2 ? ` +${networks.length - 2}` : '';
+  return `Docker net: ${shown}${extra}`;
+};
+
+const formatProbeAndLatency = (probeSummary?: string, latencyMs?: number): string => {
+  const latency = latencyMs !== undefined ? formatMapLatency(latencyMs) : '';
+  if (probeSummary && latency) return `${probeSummary} · ${latency}`;
+  if (probeSummary) return probeSummary;
+  return latency ? `Latency ${latency}` : '';
+};
+
+const NETWORK_TONES: readonly MapNetworkTone[] = ['net0', 'net1', 'net2', 'net3', 'net4', 'net5'];
+
+const networkTone = (colorIndex: number): MapNetworkTone => NETWORK_TONES[colorIndex] ?? 'netOther';
+
+const formatHitLinkSpeed = (speedMbps?: number, utilizationPercent?: number): string => {
+  if (!speedMbps) return '';
+  if (utilizationPercent === undefined) return `Link ${formatMapLinkSpeed(speedMbps)}`;
+  const base = `Link ${formatMapLinkSpeed(speedMbps)} (${utilizationPercent}%)`;
+  return utilizationPercent >= MAP_LINK_SATURATED_PERCENT ? `${base} · Link busy` : base;
+};
+
+const formatHostRam = (bytes?: number): string => {
+  if (!bytes || bytes <= 0) return '';
+  const formatted = formatBytes(bytes).replace(/(\.\d*?[1-9])0+(?=\s)|\.0+(?=\s)/, '$1');
+  return `${formatted} RAM`;
+};
+
+const formatHostSpecs = (hit: MapHit): string =>
+  [
+    hit.cpuCores && hit.cpuCores > 0
+      ? `${hit.cpuCores} ${hit.cpuCores === 1 ? 'core' : 'cores'}`
+      : '',
+    formatHostRam(hit.memoryTotalBytes),
+    hit.versionLabel ?? '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+const formatHitDiskSummary = (hit: MapHit): string => {
+  if (!hit.diskSummary) return '';
+  return [
+    `Disks: ${hit.diskSummary}`,
+    hit.diskMaxTempC !== undefined ? `max ${Math.round(hit.diskMaxTempC)}°C` : '',
+    hit.unhealthyDiskCount && hit.unhealthyDiskCount > 0
+      ? `${hit.unhealthyDiskCount} unhealthy`
+      : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+};
+
+const formatHitGpuSummary = (hit: MapHit): string => {
+  if (!hit.gpuSummary) return '';
+  return [
+    `GPU: ${hit.gpuSummary}`,
+    hit.gpuUtilPercent !== undefined ? `${Math.round(hit.gpuUtilPercent)}%` : '',
+    hit.gpuTempC !== undefined ? `${Math.round(hit.gpuTempC)}°C` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+};
+
+const formatHitVmid = (hit: MapHit): string => {
+  if (hit.vmid === undefined) return '';
+  const isContainer = /\b(container|lxc)\b/i.test(hit.meta);
+  const label = `${isContainer ? 'CT' : 'VM'} ${hit.vmid}`;
+  return hit.meta.includes(label) ? '' : label;
+};
+
+const formatHitStoragePool = (hit: MapHit): string => {
+  if (hit.usedPercent === undefined) return '';
+  const summary = [
+    hit.vdevLayout ?? '',
+    hit.sizeLabel ?? '',
+    `${Math.round(hit.usedPercent)}% used`,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  return hit.meta.includes(summary) ? '' : summary;
+};
+
+const formatHitPoolAnomalies = (hit: MapHit): string =>
+  [
+    hit.zfsState && !(hit.rebuildInProgress && /^(rebuild|resilver)/i.test(hit.zfsState))
+      ? hit.zfsState
+      : '',
+    hit.rebuildInProgress ? 'Rebuilding' : '',
+    hit.zfsErrorCount && hit.zfsErrorCount > 0
+      ? `${hit.zfsErrorCount.toLocaleString()} ${hit.zfsErrorCount === 1 ? 'ZFS error' : 'ZFS errors'}`
+      : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+interface MapInspectorField {
+  text: string;
+  tone?: 'default' | 'warning' | 'danger' | 'metric';
+}
+
+interface MapInspectorSummary {
+  name: string;
+  meta?: string;
+  dotVariant?: StatusIndicatorVariant;
+  dotColor?: string;
+  dotHollow?: boolean;
+  anomalies: MapInspectorField[];
+  fields: MapInspectorField[];
+  hint?: string;
+}
+
+const healthToDot = (
+  health: MapHit['health'],
+): { dotVariant?: StatusIndicatorVariant; dotHollow?: boolean } => {
+  switch (health) {
+    case 'ok':
+      return { dotVariant: 'success' };
+    case 'attention':
+      return { dotVariant: 'warning' };
+    case 'critical':
+      return { dotVariant: 'danger' };
+    case 'off':
+      return { dotHollow: true };
+    default:
+      return { dotVariant: 'muted' };
+  }
+};
+
+const isCriticalZfsAnomaly = (hit: MapHit): boolean =>
+  Boolean(
+    (hit.zfsErrorCount && hit.zfsErrorCount > 0) ||
+    (hit.zfsState && /^(fault|offline|unavail|fail)/i.test(hit.zfsState)),
+  );
+
+// Priority-ordered fields for the fixed-height bottom inspector bar so critical
+// anomalies and live telemetry always sit ahead of lower-priority metadata.
+const buildHitInspectorSummary = (
+  hit: MapHit,
+  options: {
+    density: MapDensity;
+    canAddCheck: boolean;
+    showArrowHint: boolean;
+  },
+): MapInspectorSummary => {
+  const anomalies: MapInspectorField[] = [];
+  const fields: MapInspectorField[] = [];
+  const pushAnomaly = (text: string, tone: 'warning' | 'danger') => {
+    if (text) anomalies.push({ text, tone });
+  };
+  const push = (text: string, tone: MapInspectorField['tone'] = 'default') => {
+    if (text) fields.push({ text, tone });
+  };
+
+  // Priority 1: Anomalies and active warnings always lead and cannot be squeezed out.
+  const poolAnomalies = formatHitPoolAnomalies(hit);
+  if (poolAnomalies) {
+    pushAnomaly(poolAnomalies, isCriticalZfsAnomaly(hit) ? 'danger' : 'warning');
+  }
+  if (hit.unhealthyDiskCount && hit.unhealthyDiskCount > 0) {
+    pushAnomaly(`${hit.unhealthyDiskCount} unhealthy`, 'danger');
+  }
+  if (hit.linkDownCount && hit.linkDownCount > 0) {
+    pushAnomaly(`${hit.linkDownCount} link down`, 'danger');
+  }
+  const linkSpeed = formatHitLinkSpeed(hit.linkSpeedMbps, hit.linkUtilizationPercent);
+  const linkBusy =
+    hit.linkUtilizationPercent !== undefined &&
+    hit.linkUtilizationPercent >= MAP_LINK_SATURATED_PERCENT;
+  if (linkSpeed && linkBusy) {
+    pushAnomaly(linkSpeed, 'warning');
+  }
+  if (hit.certWarning) {
+    pushAnomaly(hit.certWarning, 'warning');
+  }
+
+  // Priority 2: Live utilization, transfer rates, pool usage, and probe latency.
+  const metrics = [
+    hit.cpu !== undefined ? `CPU ${Math.round(hit.cpu)}%` : '',
+    hit.memory !== undefined ? `Memory ${Math.round(hit.memory)}%` : '',
+    hit.temperatureC !== undefined ? `${Math.round(hit.temperatureC)}°C` : '',
+    formatNetTelemetry(hit.netRxBytes, hit.netTxBytes),
+    formatDiskTelemetry(hit.diskReadBytes, hit.diskWriteBytes),
+    formatHitStoragePool(hit),
+    formatProbeAndLatency(hit.probeSummary, hit.latencyMs),
+  ].filter(Boolean);
+  for (const metric of metrics) push(metric, 'metric');
+
+  // Priority 3: Identity, networking, hardware specs, lifecycle, and links.
+  const contextParts = [
+    formatHitVmid(hit),
+    hit.composeProject ? `Stack ${hit.composeProject}` : '',
+    hit.address && !hit.meta.includes(hit.address) ? hit.address : '',
+    hit.detail ? `Published ${hit.detail}` : '',
+    formatDockerNetworks(hit.dockerNetworks),
+    linkSpeed && !linkBusy ? linkSpeed : '',
+    hit.firewallEnabled ? 'NIC firewall flag' : '',
+    formatHostSpecs(hit),
+    formatHitGpuSummary(hit),
+    hit.accelerators?.length ? `Hardware: ${hit.accelerators.join(', ')}` : '',
+    hit.diskSummary
+      ? [
+          `Disks: ${hit.diskSummary}`,
+          hit.diskMaxTempC !== undefined ? `max ${Math.round(hit.diskMaxTempC)}°C` : '',
+        ]
+          .filter(Boolean)
+          .join(' · ')
+      : '',
+    formatCompactUptime(hit.uptimeSeconds),
+    formatBackupAge(hit.lastBackupAt),
+    hit.pendingUpdates && hit.pendingUpdates > 0
+      ? `${hit.pendingUpdates.toLocaleString()} ${hit.pendingUpdates === 1 ? 'update' : 'updates'}`
+      : '',
+    ...(hit.links ?? []),
+  ].filter(Boolean);
+  for (const part of contextParts) push(part, 'default');
+
+  const hint = options.showArrowHint
+    ? 'Arrow keys move between tiles'
+    : hit.checkAddress && options.canAddCheck
+      ? 'Click to add a check'
+      : hit.inspectTarget
+        ? 'Click to browse all items'
+        : hit.id.endsWith(':more') && options.density === 'names'
+          ? 'Compact draws more of them'
+          : undefined;
+
+  return {
+    name: hit.name,
+    meta: hit.meta,
+    ...healthToDot(hit.health),
+    anomalies,
+    fields,
+    hint,
+  };
+};
+
+const buildNetworkInspectorSummary = (
+  network: DiagramNetwork,
+  dotColor: string,
+): MapInspectorSummary => {
+  const count =
+    network.kind === 'bridge'
+      ? `${network.memberCount.toLocaleString()} connected`
+      : `${network.memberCount.toLocaleString()} ${network.memberCount === 1 ? 'address' : 'addresses'}`;
+  const anomalies: MapInspectorField[] = [];
+  const fields: MapInspectorField[] = [];
+  if (network.linkDownCount && network.linkDownCount > 0) {
+    anomalies.push({ text: `${network.linkDownCount} link down`, tone: 'danger' });
+  }
+  if (network.netTotalBytes !== undefined && network.netTotalBytes >= 1024) {
+    fields.push({ text: `Traffic ${formatSpeed(network.netTotalBytes)}`, tone: 'metric' });
+  }
+  if (network.linkSpeedMbps) {
+    fields.push({ text: `${formatMapLinkSpeed(network.linkSpeedMbps)} link`, tone: 'metric' });
+  }
+  return {
+    name: network.label,
+    meta: [network.detail, count].filter(Boolean).join(' · '),
+    dotColor,
+    anomalies,
+    fields,
+    hint: 'Click to inspect or filter',
+  };
+};
+
+const buildInspectLabelSummary = (label: string): MapInspectorSummary => ({
+  name: label,
+  anomalies: [],
+  fields: [],
+  hint: 'Click to inspect',
+});
+
+/** What a tile's touch-press card says under its name: what it is, where, what it is connected to, how busy. */
+const hitLines = (hit: MapHit, density?: MapDensity): string[] =>
+  [
+    hit.meta,
+    hit.inspectTarget
+      ? 'Click to browse all items'
+      : hit.id.endsWith(':more') && density === 'names'
+        ? 'Compact draws more of them'
+        : '',
+    formatHostSpecs(hit),
+    formatHitGpuSummary(hit),
+    hit.accelerators?.length ? `Hardware: ${hit.accelerators.join(', ')}` : '',
+    formatHitDiskSummary(hit),
+    formatHitStoragePool(hit),
+    formatHitPoolAnomalies(hit),
+    [
+      formatHitVmid(hit),
+      hit.composeProject ? `Stack ${hit.composeProject}` : '',
+      // A plain check's caption is its address, so the line above has said it.
+      hit.address && !hit.meta.includes(hit.address) ? hit.address : '',
+      hit.detail ? `Published ${hit.detail}` : '',
+      formatDockerNetworks(hit.dockerNetworks),
+      formatHitLinkSpeed(hit.linkSpeedMbps, hit.linkUtilizationPercent),
+      hit.linkDownCount && hit.linkDownCount > 0 ? `${hit.linkDownCount} link down` : '',
+      hit.firewallEnabled ? 'NIC firewall flag' : '',
+    ]
+      .filter(Boolean)
+      .join(' · '),
+    ...(hit.links ?? []),
+    [
+      hit.cpu !== undefined ? `CPU ${Math.round(hit.cpu)}%` : '',
+      hit.memory !== undefined ? `Memory ${Math.round(hit.memory)}%` : '',
+      hit.temperatureC !== undefined ? `${Math.round(hit.temperatureC)}°C` : '',
+      formatNetTelemetry(hit.netRxBytes, hit.netTxBytes),
+      formatDiskTelemetry(hit.diskReadBytes, hit.diskWriteBytes),
+      formatProbeAndLatency(hit.probeSummary, hit.latencyMs),
+      hit.certWarning ?? '',
+    ]
+      .filter(Boolean)
+      .join(' · '),
+    [
+      formatCompactUptime(hit.uptimeSeconds),
+      formatBackupAge(hit.lastBackupAt),
+      hit.pendingUpdates && hit.pendingUpdates > 0
+        ? `${hit.pendingUpdates.toLocaleString()} ${hit.pendingUpdates === 1 ? 'update' : 'updates'}`
+        : '',
+    ]
+      .filter(Boolean)
+      .join(' · '),
+  ].filter(Boolean);
+
+const formatSampleAge = (sampleAtMs: number, nowMs: number): string => {
+  const diffSeconds = Math.max(0, Math.floor((nowMs - sampleAtMs) / 1000));
+  if (diffSeconds < 60) return `${diffSeconds}s ago`;
+  if (diffSeconds < 3600) return `${Math.floor(diffSeconds / 60)}m ago`;
+  if (diffSeconds < 86400) return `${Math.floor(diffSeconds / 3600)}h ago`;
+  return `${Math.floor(diffSeconds / 86400)}d ago`;
+};
+
+export function InfrastructureMapSurface() {
+  const { resources, loading, error, refetch } = useResources();
+  const loadError = () => error?.();
+  const darkMode = useDarkMode();
+  const kioskMode = useKioskMode();
+  const observed = useObservedElementWidth();
+  // The page offers no Settings destination this session cannot open, and
+  // none at all in kiosk mode, where the shell turns Settings away.
+  const canAddCheck = () => !kioskMode() && sessionCanReadAvailabilitySettings();
+  const canAddSystem = () => !kioskMode() && sessionCanReadInfrastructureSettings();
+
+  const initialPrefs = readInitialMapPrefs();
+  const [densityChoice, setDensityChoice] = createSignal<MapDensity | null>(
+    initialPrefs.densityChoice,
+  );
+  const [layoutMode, setLayoutMode] = createSignal<MapLayoutMode>(initialPrefs.layoutMode);
+  const [liveTraffic, setLiveTraffic] = createSignal(initialPrefs.liveTraffic);
+  const [namesHidden, setNamesHidden] = createSignal(false);
+  const [exporting, setExporting] = createSignal(false);
+  const [attentionOnly, setAttentionOnly] = createSignal(false);
+  const [activeTrafficOnly, setActiveTrafficOnly] = createSignal(false);
+  const [searchQuery, setSearchQuery] = createSignal('');
+  const [networkFilter, setNetworkFilter] = createSignal<string | null>(null);
+  const [drawerTarget, setDrawerTarget] = createSignal<MapInspectTarget | null>(null);
+  const [zoom, setZoom] = createSignal(MIN_ZOOM);
+  const [pan, setPan] = createSignal({ x: 0, y: 0 });
+  const [dragging, setDragging] = createSignal(false);
+  const [hover, setHover] = createSignal<string | null>(null);
+  const [hoveredNetwork, setHoveredNetwork] = createSignal<string | null>(null);
+  const [hoveredInspectLabel, setHoveredInspectLabel] = createSignal<string | null>(null);
+  const [focusedHitId, setFocusedHitId] = createSignal<string | null>(null);
+  const [focusInspectorDismissed, setFocusInspectorDismissed] = createSignal(false);
+  const [legendHasFocus, setLegendHasFocus] = createSignal(false);
+  const [pillSpotlightId, setPillSpotlightId] = createSignal<string | null>(null);
+  // The tile a tap on a touch screen is showing, by its id.
+  const [armed, setArmed] = createSignal<string | null>(null);
+  // Whether the card on show was reached with the keyboard, and whether an
+  // arrow key has moved between tiles yet. Until one has, that card says
+  // the arrow keys do, because Tab no longer walks the tiles.
+  const [byKeys, setByKeys] = createSignal(false);
+  const [arrowsUsed, setArrowsUsed] = createSignal(false);
+
+  createEffect(
+    on(
+      [layoutMode, densityChoice, liveTraffic],
+      ([mode, chosenDensity, traffic]) => {
+        if (typeof localStorage === 'undefined') return;
+        try {
+          const payload: InfrastructureMapPrefs = {
+            layoutMode: mode,
+            ...(chosenDensity ? { density: chosenDensity } : {}),
+            liveTraffic: traffic,
+          };
+          localStorage.setItem(INFRASTRUCTURE_MAP_PREFS_KEY, JSON.stringify(payload));
+        } catch {
+          // Ignore unavailable storage or quota errors.
+        }
+      },
+      { defer: true },
+    ),
+  );
+
+  // Counted once per browser session. Nothing on the map is sent.
+  onMount(recordInfrastructureMapOpen);
+
+  const [freshnessNowMs, setFreshnessNowMs] = createSignal(Date.now());
+  const nextExpiryDeadlineMs = createMemo<number | undefined>(() => {
+    const now = freshnessNowMs();
+    let earliest: number | undefined;
+    const considerRateSample = (sampleAtMs: number | undefined) => {
+      if (
+        typeof sampleAtMs !== 'number' ||
+        !Number.isFinite(sampleAtMs) ||
+        sampleAtMs < 1_000_000_000_000
+      ) {
+        return;
+      }
+      if (isSampleTimestampExpired(sampleAtMs, now)) return;
+      const deadline = sampleAtMs + MAP_LIVE_SAMPLE_MAX_AGE_MS;
+      if (earliest === undefined || deadline < earliest) {
+        earliest = deadline;
+      }
+    };
+    for (const resource of resources()) {
+      if (resource.network !== undefined) {
+        if ((resource.network.rxBytes ?? 0) > 0) {
+          considerRateSample(
+            resource.network.rxObservedAt ?? resource.network.observedAt ?? resource.lastSeen,
+          );
+        }
+        if ((resource.network.txBytes ?? 0) > 0) {
+          considerRateSample(
+            resource.network.txObservedAt ?? resource.network.observedAt ?? resource.lastSeen,
+          );
+        }
+      }
+      if (resource.diskIO !== undefined) {
+        if ((resource.diskIO.readRate ?? 0) > 0) {
+          considerRateSample(
+            resource.diskIO.readObservedAt ?? resource.diskIO.observedAt ?? resource.lastSeen,
+          );
+        }
+        if ((resource.diskIO.writeRate ?? 0) > 0) {
+          considerRateSample(
+            resource.diskIO.writeObservedAt ?? resource.diskIO.observedAt ?? resource.lastSeen,
+          );
+        }
+      }
+    }
+    if (earliest !== undefined) return earliest;
+    // Even if no resource currently carries a positive rate, schedule the estate-wide
+    // stale-sample indicator for when the newest real sample ages out.
+    let newest: number | undefined;
+    for (const resource of resources()) {
+      if (
+        typeof resource.lastSeen === 'number' &&
+        Number.isFinite(resource.lastSeen) &&
+        resource.lastSeen >= 1_000_000_000_000 &&
+        (newest === undefined || resource.lastSeen > newest)
+      ) {
+        newest = resource.lastSeen;
+      }
+    }
+    if (newest === undefined || isSampleTimestampExpired(newest, now)) return undefined;
+    return newest + MAP_LIVE_SAMPLE_MAX_AGE_MS;
+  });
+
+  const resourceById = createMemo(
+    () => new Map(resources().map((resource) => [resource.id, resource] as const)),
+  );
+  const liveModel = createMemo(() =>
+    buildInfrastructureMapModel(resources(), { nowMs: freshnessNowMs() }),
+  );
+  const model = createMemo(() =>
+    namesHidden() ? anonymizeInfrastructureMapModel(liveModel()) : liveModel(),
+  );
+  const isEstateStale = createMemo(() => Boolean(liveModel().liveSamplesExpired));
+  // Schedule the next single-shot expiry transition only when the earliest unexpired deadline changes.
+  createEffect(() => {
+    const deadline = nextExpiryDeadlineMs();
+    if (deadline === undefined) return;
+    const delay = Math.max(50, deadline - Date.now() + 50);
+    const timer = setTimeout(() => setFreshnessNowMs(Date.now()), delay);
+    onCleanup(() => clearTimeout(timer));
+  });
+  // Keep the stale-sample age badge ticking undisturbed across metadata updates while the estate stays stale.
+  createEffect(() => {
+    if (!isEstateStale()) return;
+    const interval = setInterval(() => setFreshnessNowMs(Date.now()), 15_000);
+    onCleanup(() => clearInterval(interval));
+  });
+  const toggleNamesHidden = () => {
+    const next = !namesHidden();
+    setNamesHidden(next);
+    if (next) {
+      // Clear search terms and active network filters so hostnames or folded
+      // bridge IDs cannot remain visible after redaction.
+      setSearchQuery('');
+      setNetworkFilter(null);
+      setHoveredNetwork(null);
+      setHoveredInspectLabel(null);
+      setHover(null);
+      setArmed(null);
+      if (drawerTarget()?.kind === 'network') {
+        setDrawerTarget(null);
+      }
+    }
+  };
+  // On the page every colour is a reference to the theme's own variable.
+  const palette = createMemo(() => (darkMode() ? MAP_PAGE_PALETTES.dark : MAP_PAGE_PALETTES.light));
+
+  const hasActiveFilter = createMemo(
+    () =>
+      attentionOnly() ||
+      activeTrafficOnly() ||
+      searchQuery().trim().length > 0 ||
+      networkFilter() !== null,
+  );
+  const activeFilter = createMemo<ServiceDiagramFilter | undefined>(() => {
+    const query = searchQuery().trim();
+    const net = networkFilter();
+    if (!attentionOnly() && !activeTrafficOnly() && !query && !net) return undefined;
+    return {
+      ...(attentionOnly() ? { attentionOnly: true } : {}),
+      ...(activeTrafficOnly() ? { activeTrafficOnly: true } : {}),
+      ...(query ? { query } : {}),
+      ...(net ? { networkId: net } : {}),
+    };
+  });
+
+  // The map is fitted to what is left of the window under its toolbar, so
+  // all of it is on screen at once and nothing is read by scrolling.
+  let stageRef: HTMLDivElement | undefined;
+  let frameRef: HTMLDivElement | undefined;
+  let viewportRef: HTMLDivElement | undefined;
+  let legendRef: HTMLUListElement | undefined;
+  let searchInputRef: HTMLInputElement | undefined;
+  const [space, setSpace] = createSignal<{
+    width: number;
+    height: number;
+    phone: boolean;
+  } | null>(null);
+  const measure = () => {
+    const width = observed.width();
+    if (!frameRef || !width) return;
+    // Where the map starts when nothing is scrolled. The app scrolls inside
+    // its own shell, not the document, so every box above is counted.
+    let top = frameRef.getBoundingClientRect().top;
+    for (let box = frameRef.parentElement; box; box = box.parentElement) top += box.scrollTop;
+    const navigation =
+      Number.parseFloat(
+        getComputedStyle(document.documentElement).getPropertyValue(NAV_HEIGHT_VARIABLE),
+      ) || 0;
+    const legendWrap = Math.max(0, (legendRef?.offsetHeight ?? 0) - LEGEND_LINE);
+    const below = SPACE_BELOW + navigation + legendWrap;
+    const height = Math.max(MIN_MAP_HEIGHT, Math.floor(window.innerHeight - top - below));
+    const phone = window.innerWidth < PHONE_WINDOW;
+    setSpace((was) =>
+      was?.width === width && was.height === height && was.phone === phone
+        ? was
+        : { width, height, phone },
+    );
+  };
+  createEffect(on(observed.width, measure));
+  createEffect(
+    on(hasActiveFilter, () => {
+      if (typeof requestAnimationFrame !== 'undefined') {
+        requestAnimationFrame(measure);
+      }
+    }),
+  );
+  onMount(() => {
+    window.addEventListener('resize', measure);
+    onCleanup(() => window.removeEventListener('resize', measure));
+    // A banner that appears or is dismissed above the page moves the map
+    // without changing its width or the window. Whatever takes room or gives
+    // it back resizes one of the boxes the map sits in, so each is watched.
+    if (!frameRef || typeof ResizeObserver === 'undefined') return;
+    let queued = 0;
+    // Measured on the next frame: redrawing inside the observer's own
+    // delivery makes the browser report a resize loop.
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(queued);
+      queued = requestAnimationFrame(measure);
+    });
+    for (let box = frameRef.parentElement; box; box = box.parentElement) observer.observe(box);
+    // The navigation bar publishes its height on the document element. A
+    // change there alone, with every box the same size, is watched too.
+    const published = new MutationObserver(() => {
+      cancelAnimationFrame(queued);
+      queued = requestAnimationFrame(measure);
+    });
+    published.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['style'],
+    });
+    onCleanup(() => {
+      cancelAnimationFrame(queued);
+      observer.disconnect();
+      published.disconnect();
+    });
+  });
+
+  const fitted = createMemo(() => {
+    const room = space();
+    if (!room || model().isEmpty) return null;
+    const filter = activeFilter();
+    const traffic = liveTraffic() && !model().liveSamplesExpired;
+    const mode = layoutMode();
+    const fit = (chosen: MapDensity) => {
+      const diagram = buildServiceDiagram(model(), {
+        maxTilesPerGroup: resolveDiagramTileLimit(chosen),
+        ...(filter ? { filter } : {}),
+      });
+      return {
+        density: chosen,
+        diagram,
+        ...(room.phone
+          ? flowServiceDiagram(diagram, room.width, chosen, {
+              liveTraffic: traffic,
+              layoutMode: mode,
+            })
+          : fitServiceDiagram(diagram, { width: room.width, height: room.height }, chosen, {
+              liveTraffic: traffic,
+              layoutMode: mode,
+            })),
+      };
+    };
+    const chosen = densityChoice();
+    if (chosen) return fit(chosen);
+    // On a phone the map scrolls, and icons alone make the shortest page. A
+    // tap reads a tile. Names are there to be chosen.
+    if (room.phone) return fit('marks');
+    // When filtering narrows a large estate to a readable subset, try names first
+    // so search results and attention views surface labels immediately.
+    const defaultDensity: MapDensity = filter ? 'names' : resolveDefaultMapDensity(liveModel());
+    const preferred = fit(defaultDensity);
+    if (filter && countDiagramResources(preferred.diagram) > MAP_NAMES_ITEM_LIMIT) {
+      return fit('marks');
+    }
+    if (preferred.density === 'marks' || preferred.scale >= MAP_READABLE_SCALE) return preferred;
+    const compact = fit('marks');
+    // On a very narrow window both reach the smallest size the map is drawn
+    // at. Icons alone are then the shorter map, so they win a tie.
+    return compact.scale >= preferred.scale ? compact : preferred;
+  });
+  const density = createMemo<MapDensity>(
+    () => fitted()?.density ?? densityChoice() ?? resolveDefaultMapDensity(liveModel()),
+  );
+  const activeDiagram = createMemo(() => fitted()?.diagram ?? null);
+  // Full unfiltered diagram for inspecting networks, estate traffic, and total counts while a filter is active.
+  const fullDiagram = createMemo(() => {
+    if (!hasActiveFilter()) return activeDiagram();
+    if (model().isEmpty) return null;
+    return buildServiceDiagram(model(), {
+      maxTilesPerGroup: resolveDiagramTileLimit(density()),
+    });
+  });
+  const estateTrafficBytes = createMemo(() => fullDiagram()?.estateTrafficBytes ?? 0);
+  const topActiveMover = createMemo<{
+    tile: DiagramTile;
+    otherCount: number;
+    metricText: string;
+  } | null>(() => {
+    const diagram = fullDiagram();
+    if (!diagram || model().liveSamplesExpired) return null;
+    // Share the exact active-resource ordering used by the Live traffic drawer so
+    // the headline workload always appears in the drawer it opens.
+    const activeWorkloads = collectActiveTrafficTiles(diagram)
+      .map(({ tile }) => tile)
+      .filter((tile) => tile.isWorkload && tileActivityTier(tile) !== undefined);
+    if (activeWorkloads.length === 0) return null;
+    const top = activeWorkloads[0];
+    const topNet = top.netTotalBytes ?? 0;
+    const topDisk = top.diskTotalBytes ?? 0;
+    if (topNet < 100 * 1024 && topDisk < 256 * 1024) return null;
+    const metricText = formatLiveActivitySubtitle(top, 160) ?? '';
+    if (!metricText) return null;
+    return { tile: top, otherCount: activeWorkloads.length - 1, metricText };
+  });
+  const exposedCount = createMemo(() => fullDiagram()?.exposed.length ?? 0);
+  const networkCount = createMemo(() => fullDiagram()?.networks.length ?? 0);
+  const matchedResourceCount = createMemo(() => {
+    const diagram = activeDiagram();
+    return diagram ? countDiagramResources(diagram) : 0;
+  });
+  const totalResourceCount = createMemo(() => {
+    const diagram = fullDiagram();
+    return diagram ? countDiagramResources(diagram) : 0;
+  });
+  const drawerDiagram = createMemo(() => {
+    const target = drawerTarget();
+    if (!target) return null;
+    return target.kind === 'group' ? activeDiagram() : fullDiagram();
+  });
+  const activeNetworkLabel = createMemo(() => {
+    const id = networkFilter();
+    if (!id) return null;
+    const list = fullDiagram()?.networks ?? activeDiagram()?.networks ?? [];
+    return list.find((network) => network.id === id)?.label ?? 'Selected network';
+  });
+
+  const hasVisibleMatches = createMemo(() => {
+    const diagram = activeDiagram();
+    if (!diagram) return false;
+    return matchedResourceCount() > 0 || diagram.gateways.length > 0;
+  });
+  const scene = createMemo(() => (hasVisibleMatches() ? (fitted()?.scene ?? null) : null));
+  const hits = createMemo(() => {
+    const out: MapHit[] = [];
+    for (const node of scene()?.nodes ?? []) if (node.kind === 'hit') out.push(node.hit);
+    return out;
+  });
+  const inspectTargets = createMemo(() => {
+    const out: Array<{ target: MapInspectTarget; label: string }> = [];
+    for (const node of scene()?.nodes ?? []) {
+      if (node.kind === 'inspect') out.push({ target: node.target, label: node.label });
+    }
+    return out;
+  });
+  const hrefForResourceId = (id: string): string | null => {
+    const resource = resourceById().get(id);
+    return resource ? buildResourcePagePath({ id: resource.id, resource }) : null;
+  };
+  const hrefForHit = (index: number): string | null => {
+    const hit = hits()[index];
+    // A thing nothing monitors has no page. Its tile leads to the form that
+    // adds a check for it, which is the one thing there is to do about it.
+    if (hit?.checkAddress) {
+      if (!canAddCheck()) return null;
+      return buildAvailabilityTargetAddPath('router', {
+        name: UNMONITORED_CHECK_NAME,
+        address: hit.checkAddress,
+        from: 'map',
+      });
+    }
+    return hit ? hrefForResourceId(hit.id) : null;
+  };
+  const body = createMemo(() => {
+    const current = scene();
+    return current ? renderMapSceneBody(current, palette(), hrefForHit) : '';
+  });
+
+  const hoveredHit = createMemo<MapHit | null>(() => {
+    const hitId = hover();
+    if (!hitId) return null;
+    return hits().find((candidate) => candidate.id === hitId) ?? null;
+  });
+
+  const hoveredNetworkInfo = createMemo<DiagramNetwork | null>(() => {
+    const networkId = hoveredNetwork();
+    if (!networkId) return null;
+    const list = activeDiagram()?.networks ?? fullDiagram()?.networks ?? [];
+    return list.find((network) => network.id === networkId) ?? null;
+  });
+
+  const showHoverInspector = createMemo(
+    () =>
+      armed() === null &&
+      !legendHasFocus() &&
+      (hoveredHit() !== null || hoveredNetworkInfo() !== null || hoveredInspectLabel() !== null),
+  );
+  const inspectorSummary = createMemo<MapInspectorSummary | null>(() => {
+    const hit = hoveredHit();
+    if (hit) {
+      return buildHitInspectorSummary(hit, {
+        density: density(),
+        canAddCheck: canAddCheck(),
+        showArrowHint: byKeys() && !arrowsUsed() && hits().length > 1,
+      });
+    }
+    const network = hoveredNetworkInfo();
+    if (network) {
+      return buildNetworkInspectorSummary(network, palette()[networkTone(network.colorIndex)]);
+    }
+    const label = hoveredInspectLabel();
+    if (label) {
+      return buildInspectLabelSummary(label);
+    }
+    return null;
+  });
+
+  const clampPan = (next: { x: number; y: number }, scaleValue: number) => {
+    if (scaleValue <= MIN_ZOOM) return { x: 0, y: 0 };
+    const current = fitted();
+    const width = current ? Math.floor(current.scene.width * current.scale) : 0;
+    const height = current ? Math.floor(current.scene.height * current.scale) : 0;
+    const maxX = Math.max(0, ((scaleValue - 1) * width) / 2 + 80);
+    const maxY = Math.max(0, (scaleValue - 1) * height + 80);
+    return {
+      x: Math.min(maxX, Math.max(-maxX, next.x)),
+      y: Math.min(80, Math.max(-maxY, next.y)),
+    };
+  };
+  const setZoomClamped = (nextZoom: number) => {
+    const clamped = Math.round(Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, nextZoom)) * 100) / 100;
+    setZoom(clamped);
+    setPan((current) => clampPan(current, clamped));
+  };
+  const resetZoom = () => {
+    clearSuppressedClick();
+    setZoom(MIN_ZOOM);
+    setPan({ x: 0, y: 0 });
+  };
+  const clearFilters = () => {
+    setAttentionOnly(false);
+    setActiveTrafficOnly(false);
+    setSearchQuery('');
+    setNetworkFilter(null);
+    resetZoom();
+  };
+
+  // Drag-to-pan state when zoomed in.
+  let dragStart: { x: number; y: number; panX: number; panY: number; pointerId: number } | null =
+    null;
+  let suppressNextClick = false;
+  let clearSuppressClickTimer: number | undefined;
+  const clearSuppressedClick = () => {
+    suppressNextClick = false;
+    if (clearSuppressClickTimer !== undefined) {
+      window.clearTimeout(clearSuppressClickTimer);
+      clearSuppressClickTimer = undefined;
+    }
+  };
+  onCleanup(clearSuppressedClick);
+  const handleViewportPointerDown = (event: PointerEvent) => {
+    clearSuppressedClick();
+    if (zoom() <= MIN_ZOOM || event.button !== 0 || event.pointerType === 'touch') return;
+    dragStart = {
+      x: event.clientX,
+      y: event.clientY,
+      panX: pan().x,
+      panY: pan().y,
+      pointerId: event.pointerId,
+    };
+  };
+  const handleViewportPointerMove = (event: PointerEvent) => {
+    if (!dragStart || event.pointerId !== dragStart.pointerId) return;
+    const dx = event.clientX - dragStart.x;
+    const dy = event.clientY - dragStart.y;
+    if (!dragging() && Math.hypot(dx, dy) < DRAG_THRESHOLD_PX) return;
+    if (!dragging()) {
+      setDragging(true);
+      setHover(null);
+      setHoveredNetwork(null);
+      setHoveredInspectLabel(null);
+      suppressNextClick = true;
+    }
+    setPan(clampPan({ x: dragStart.panX + dx, y: dragStart.panY + dy }, zoom()));
+  };
+  const endViewportDrag = (event: PointerEvent) => {
+    if (!dragStart || event.pointerId !== dragStart.pointerId) return;
+    dragStart = null;
+    if (dragging()) {
+      setDragging(false);
+    }
+    // WebKit/Safari and off-target drag releases do not always fire a synthetic
+    // click after pointerup. Clear the suppression on the next macrotask so it
+    // never swallows the user's next intentional click on a tile or header.
+    if (suppressNextClick && typeof window !== 'undefined') {
+      clearSuppressClickTimer = window.setTimeout(() => {
+        suppressNextClick = false;
+        clearSuppressClickTimer = undefined;
+      }, 0);
+    }
+  };
+  const handleViewportWheel = (event: WheelEvent) => {
+    if (!event.ctrlKey && !event.metaKey) return;
+    event.preventDefault();
+    const delta = event.deltaY < 0 ? ZOOM_STEP : -ZOOM_STEP;
+    setZoomClamped(zoom() + delta);
+  };
+
+  const [svgElement, setSvgElement] = createSignal<SVGSVGElement>();
+  // The map is one stop for the Tab key, not one for every tile: with 190
+  // tiles that was 190 presses to get past it. The stop is the tile that
+  // last had focus, or the first one drawn, and the arrow keys move from
+  // there (`handleKey`). Kept by resource, so it survives a redraw.
+  let tabStopId: string | undefined;
+  let redrawingSvg = false;
+  let restoringDismissedFocus = false;
+  const setTabStop = (svg: SVGSVGElement) => {
+    const kept = hits().findIndex((hit) => hit.id === tabStopId);
+    const stop = String(kept >= 0 ? kept : 0);
+    for (const element of svg.querySelectorAll(`[${MAP_HIT_ATTRIBUTE}]`)) {
+      element.setAttribute(
+        'tabindex',
+        element.getAttribute(MAP_HIT_ATTRIBUTE) === stop ? '0' : '-1',
+      );
+    }
+  };
+  // The drawing is replaced whole on every refresh. Keep a keyboard user's
+  // place by handing focus back to the same resource afterwards. Watch the
+  // element as well as the markup: the drawing can be ready before Show
+  // mounts the SVG on entry or when the first inventory arrives.
+  createEffect(
+    on([body, svgElement], ([markup, svg], _previous, previousHits: MapHit[] | undefined) => {
+      if (!svg) return;
+      const focused = svg.contains(document.activeElement)
+        ? document.activeElement?.closest(`[${MAP_HIT_ATTRIBUTE}]`)
+        : null;
+      const focusedAt = focused ? Number(focused.getAttribute(MAP_HIT_ATTRIBUTE)) : -1;
+      const focusedId = focused ? previousHits?.[focusedAt]?.id : undefined;
+      const wasDismissedForFocusedId =
+        focusInspectorDismissed() && Boolean(focusedId) ? focusedId : null;
+      redrawingSvg = true;
+      try {
+        svg.innerHTML = markup;
+        if (focused && hits().length > 0) {
+          // The same resource where it is still drawn. Where it has gone, the
+          // tile now in its place: replacing the drawing would otherwise drop
+          // the focus off the map, back to the top of the page.
+          const same = focusedId ? hits().findIndex((hit) => hit.id === focusedId) : -1;
+          const index = same >= 0 ? same : Math.min(Math.max(focusedAt, 0), hits().length - 1);
+          tabStopId = hits()[index].id;
+          setTabStop(svg);
+          restoringDismissedFocus =
+            wasDismissedForFocusedId !== null && hits()[index].id === wasDismissedForFocusedId;
+          svg
+            .querySelector<SVGElement>(`[${MAP_HIT_ATTRIBUTE}="${index}"]`)
+            ?.focus({ preventScroll: true });
+        } else {
+          setTabStop(svg);
+        }
+      } finally {
+        restoringDismissedFocus = false;
+        redrawingSvg = false;
+      }
+      return hits();
+    }),
+  );
+
+  // The map draws no permanent lines between tiles. While one is pointed at or
+  // focused, the tiles its connections join it to are ringed with curved
+  // connection arcs, and its card says what each connection is. While a network
+  // pill is pointed at or focused, every member tile on that network is ringed
+  // in the network's own colour. Declared after the effect above, so it runs
+  // once the drawing it adds to has been replaced.
+  createEffect(() => {
+    body();
+    const current = scene();
+    const shown = hoveredHit();
+    const hoveredNet = hoveredNetworkInfo();
+    const pillId = pillSpotlightId();
+    const svg = svgElement();
+    const layer = svg?.querySelector(`[${MAP_RINGS_ATTRIBUTE}]`);
+    if (!layer) {
+      applyMapSpotlight(svg, null);
+      return;
+    }
+    if (!current) {
+      layer.innerHTML = '';
+      applyMapSpotlight(svg, null);
+      return;
+    }
+    if (shown) {
+      // A tapped tile is marked as well: no pointer rests on it to show which
+      // tile the card is about.
+      layer.innerHTML =
+        (armed() === null ? '' : renderMapTappedTile(current, shown, palette())) +
+        renderMapLinkRings(current, shown, palette());
+      if (shown.linked?.length) {
+        applyMapSpotlight(svg, new Set([shown.id, ...shown.linked]));
+      } else {
+        applyMapSpotlight(svg, null);
+      }
+      return;
+    }
+    if (hoveredNet) {
+      const color = palette()[networkTone(hoveredNet.colorIndex)];
+      layer.innerHTML = renderMapNetworkRings(current, hoveredNet.id, color);
+      const highlighted = new Set<string>();
+      for (const hit of hits()) {
+        if (hit.segmentIds?.includes(hoveredNet.id)) {
+          highlighted.add(hit.id);
+        }
+      }
+      applyMapSpotlight(svg, highlighted.size > 0 ? highlighted : null);
+      return;
+    }
+    if (pillId) {
+      const pillHit = hits().find((hit) => hit.id === pillId);
+      if (pillHit) {
+        layer.innerHTML = renderMapLinkRings(current, pillHit, palette());
+        applyMapSpotlight(svg, new Set([pillHit.id, ...(pillHit.linked ?? [])]));
+        return;
+      }
+    }
+    layer.innerHTML = '';
+    applyMapSpotlight(svg, null);
+  });
+
+  // Keep aria-describedby in sync on the focused map tile while the bottom
+  // inspector bar is showing (pointing at the unlabelled content container so
+  // the tile's accessible description contains the readout text, not the section
+  // aria-label), and mark the hidden legend inert while swapped.
+  createEffect(() => {
+    const inspecting = showHoverInspector();
+    if (legendRef) {
+      legendRef.inert = inspecting && !legendRef.contains(document.activeElement);
+    }
+    body();
+    const svg = svgElement();
+    if (!svg) return;
+    const shown = inspecting ? hoveredHit() : null;
+    const focusedId = focusedHitId();
+    for (const el of svg.querySelectorAll(`[${MAP_HIT_ATTRIBUTE}][aria-describedby]`)) {
+      el.removeAttribute('aria-describedby');
+    }
+    if (!shown || !focusedId || shown.id !== focusedId) return;
+    const focused = svg.contains(document.activeElement)
+      ? document.activeElement?.closest(`[${MAP_HIT_ATTRIBUTE}]`)
+      : null;
+    const focusedAt = focused ? Number(focused.getAttribute(MAP_HIT_ATTRIBUTE)) : -1;
+    if (focused && hits()[focusedAt]?.id === shown.id) {
+      focused.setAttribute('aria-describedby', 'infrastructure-map-inspector-content');
+    }
+  });
+
+  const clearInspection = () => {
+    setHover(null);
+    setHoveredNetwork(null);
+    setHoveredInspectLabel(null);
+    if (legendRef) {
+      legendRef.inert = false;
+    }
+  };
+  const isElementInViewport = (element: Element): boolean => {
+    if (typeof window === 'undefined') return true;
+    const box = element.getBoundingClientRect();
+    if (
+      box.bottom < 0 ||
+      box.top > window.innerHeight ||
+      box.right < 0 ||
+      box.left > window.innerWidth
+    ) {
+      return false;
+    }
+    if (zoom() > MIN_ZOOM && viewportRef?.isConnected) {
+      const clip = viewportRef.getBoundingClientRect();
+      if (
+        clip.width > 0 &&
+        clip.height > 0 &&
+        (box.bottom <= clip.top ||
+          box.top >= clip.bottom ||
+          box.right <= clip.left ||
+          box.left >= clip.right)
+      ) {
+        return false;
+      }
+    }
+    return true;
+  };
+  const clearPointerInspection = () => {
+    const focusedId = focusedHitId();
+    const svg = svgElement();
+    const focusedEl =
+      focusedId && svg?.contains(document.activeElement)
+        ? document.activeElement?.closest(`[${MAP_HIT_ATTRIBUTE}]`)
+        : null;
+    if (focusedEl && !focusInspectorDismissed() && isElementInViewport(focusedEl)) {
+      setHoveredNetwork(null);
+      setHoveredInspectLabel(null);
+      setHover(focusedId);
+      return;
+    }
+    clearInspection();
+  };
+  const hitFromEvent = (event: Event): { hit: MapHit; element: Element } | null => {
+    const element = (event.target as Element | null)?.closest?.(`[${MAP_HIT_ATTRIBUTE}]`);
+    if (!element) return null;
+    const hit = hits()[Number(element.getAttribute(MAP_HIT_ATTRIBUTE))];
+    return hit ? { hit, element } : null;
+  };
+  const inspectHitFromEvent = (
+    event: Event,
+  ): { target: MapInspectTarget; label: string; element: Element } | null => {
+    const element = (event.target as Element | null)?.closest?.(`[${MAP_INSPECT_ATTRIBUTE}]`);
+    if (!element) return null;
+    const entry = inspectTargets()[Number(element.getAttribute(MAP_INSPECT_ATTRIBUTE))];
+    return entry ? { target: entry.target, label: entry.label, element } : null;
+  };
+  const point = (found: { hit: MapHit; element: Element }) => {
+    setHoveredNetwork(null);
+    setHoveredInspectLabel(null);
+    setHover(found.hit.id);
+  };
+  const pointNetwork = (networkId: string) => {
+    setHover(null);
+    setHoveredInspectLabel(null);
+    setHoveredNetwork(networkId);
+  };
+  const pointInspectLabel = (label: string) => {
+    setHover(null);
+    setHoveredNetwork(null);
+    setHoveredInspectLabel(label);
+  };
+  const isTouch = (event: Event): boolean => (event as PointerEvent).pointerType === 'touch';
+  const showFor = (event: Event) => {
+    // A finger is not a pointer that hovers. What it touched is said on the
+    // tap, below.
+    if (isTouch(event) || dragging()) return;
+    // Never let pointer movement swap out the legend while a keyboard user has
+    // focus inside it (for example on "How the map works").
+    if (
+      event.type !== 'focusin' &&
+      (legendHasFocus() || Boolean(legendRef?.contains(document.activeElement)))
+    ) {
+      return;
+    }
+    const found = hitFromEvent(event);
+    if (found) {
+      point(found);
+      return;
+    }
+    const inspected = inspectHitFromEvent(event);
+    if (inspected) {
+      if (inspected.target.kind === 'network') {
+        pointNetwork(inspected.target.networkId);
+      } else {
+        pointInspectLabel(inspected.label);
+      }
+      return;
+    }
+    // Retain the active hover readout while crossing empty canvas space toward
+    // the bottom inspector bar (WCAG 1.4.13 hoverability); leaving the combined
+    // map + footer stage clears it.
+  };
+  const handleFocusIn = (event: FocusEvent) => {
+    const found = hitFromEvent(event);
+    const svg = svgElement();
+    if (restoringDismissedFocus && found && svg) {
+      tabStopId = found.hit.id;
+      setFocusedHitId(found.hit.id);
+      setTabStop(svg);
+      return;
+    }
+    setFocusInspectorDismissed(false);
+    if (found && svg) {
+      tabStopId = found.hit.id;
+      setFocusedHitId(found.hit.id);
+      setTabStop(svg);
+    } else {
+      setFocusedHitId(null);
+    }
+    setByKeys(keyedLast);
+    showFor(event);
+  };
+  // Remember which tile or control opened the drawer so focus returns cleanly
+  // on Escape or Close, including for SVG tiles that survive live redraws.
+  let drawerReturnHitId: string | null = null;
+  let drawerReturnElement: HTMLElement | SVGElement | null = null;
+  const openDrawer = (target: MapInspectTarget, returnHitId?: string) => {
+    drawerReturnHitId = returnHitId ?? null;
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    drawerReturnElement =
+      active instanceof HTMLElement || active instanceof SVGElement ? active : null;
+    clearInspection();
+    setDrawerTarget(target);
+  };
+  const closeDrawer = () => {
+    const returnHitId = drawerReturnHitId;
+    const returnEl = drawerReturnElement;
+    drawerReturnHitId = null;
+    drawerReturnElement = null;
+    setDrawerTarget(null);
+    if (typeof requestAnimationFrame === 'undefined') return;
+    requestAnimationFrame(() => {
+      const svg = svgElement();
+      if (returnHitId && svg) {
+        const index = hits().findIndex((hit) => hit.id === returnHitId);
+        if (index >= 0) {
+          tabStopId = returnHitId;
+          setTabStop(svg);
+          svg
+            .querySelector<SVGElement>(`[${MAP_HIT_ATTRIBUTE}="${index}"]`)
+            ?.focus({ preventScroll: true });
+          return;
+        }
+      }
+      if (returnEl && document.contains(returnEl)) {
+        returnEl.focus({ preventScroll: true });
+      }
+    });
+  };
+
+  // An arrow key, Home or End moves the focus to another tile. Enter/Space on
+  // an overflow tile opens the group drawer. Escape dismisses an open tooltip.
+  // A key that moves nowhere is left to the page, which scrolls with it.
+  const handleKey = (event: KeyboardEvent) => {
+    // Restore the legend before native Tab traversal resolves the next focus
+    // stop, so forward Tab lands on "How the map works" and Shift+Tab returns
+    // directly to the roving tile.
+    if (event.key === 'Tab' && !event.altKey && !event.ctrlKey && !event.metaKey) {
+      clearInspection();
+      return;
+    }
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.key === 'Escape') {
+      if (
+        hover() !== null ||
+        hoveredNetwork() !== null ||
+        hoveredInspectLabel() !== null ||
+        armed() !== null
+      ) {
+        event.preventDefault();
+        if (focusedHitId() !== null) {
+          setFocusInspectorDismissed(true);
+        }
+        clearInspection();
+        disarm();
+      }
+      return;
+    }
+    if (event.key === 'Enter' || event.key === ' ') {
+      const found = hitFromEvent(event);
+      if (found?.hit.inspectTarget) {
+        event.preventDefault();
+        openDrawer(found.hit.inspectTarget, found.hit.id);
+      }
+      return;
+    }
+    if (!isMapMoveKey(event.key)) return;
+    const current = scene();
+    const found = hitFromEvent(event);
+    if (!current || !found) return;
+    const from = Number(found.element.getAttribute(MAP_HIT_ATTRIBUTE));
+    const to = nextMapHitIndex(current, from, event.key);
+    if (to === null) return;
+    event.preventDefault();
+    if (event.key.startsWith('Arrow')) setArrowsUsed(true);
+    svgElement()?.querySelector<SVGElement>(`[${MAP_HIT_ATTRIBUTE}="${to}"]`)?.focus();
+  };
+
+  // A touch screen has no hover, and a tile is a link, so a tap would open
+  // the tile before anyone could read what it is. There the first tap says
+  // what the tile is and rings what it is connected to, as pointing does,
+  // and a second tap on the same tile opens it.
+  let pressedWith = '';
+  // Whether a key was the last thing pressed, so that a tile which takes
+  // focus next was reached with the keyboard. Kept apart from `pressedWith`:
+  // a key pressed between a finger's touch and its click must not change
+  // what that tap does.
+  let keyedLast = false;
+  let armedAtPress: string | null = null;
+  const disarm = () => {
+    if (armed() === null) return;
+    setArmed(null);
+    clearInspection();
+  };
+  onMount(() => {
+    // The next press anywhere, or a scroll, ends what a tap showed. The
+    // press remembers the tile first, so a tap on it again can open it.
+    const press = (event: PointerEvent) => {
+      pressedWith = event.pointerType;
+      keyedLast = false;
+      armedAtPress = armed();
+      disarm();
+    };
+    const typed = (event: KeyboardEvent) => {
+      keyedLast = true;
+      if (
+        event.key === 'Escape' &&
+        !drawerTarget() &&
+        (hover() !== null ||
+          hoveredNetwork() !== null ||
+          hoveredInspectLabel() !== null ||
+          armed() !== null)
+      ) {
+        if (focusedHitId() !== null) {
+          setFocusInspectorDismissed(true);
+        }
+        clearInspection();
+        disarm();
+        return;
+      }
+      if (
+        liveModel().isEmpty ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.altKey ||
+        drawerTarget() !== null
+      ) {
+        return;
+      }
+      const target = event.target as HTMLElement | null;
+      const tagName = target?.tagName?.toUpperCase();
+      if (
+        tagName === 'INPUT' ||
+        tagName === 'TEXTAREA' ||
+        tagName === 'SELECT' ||
+        Boolean(target?.isContentEditable)
+      ) {
+        return;
+      }
+      if (event.key === '/') {
+        if (searchInputRef) {
+          event.preventDefault();
+          searchInputRef.focus();
+          searchInputRef.select();
+        }
+        return;
+      }
+      if (event.key === '+' || event.key === '=') {
+        event.preventDefault();
+        setZoomClamped(zoom() + ZOOM_STEP);
+        return;
+      }
+      if (event.key === '-') {
+        event.preventDefault();
+        setZoomClamped(zoom() - ZOOM_STEP);
+        return;
+      }
+      if (event.key === '0' && zoom() > MIN_ZOOM) {
+        event.preventDefault();
+        resetZoom();
+      }
+    };
+    // A card is placed where its tile was. On a page that scrolls, the tile
+    // moves: a card for the tile with keyboard focus goes with it, leaves
+    // while the tile is off the screen and comes back with it, and one for a
+    // tile a pointer was resting on ends until the pointer moves. A scroll
+    // of something that does not hold the map, a menu's list, moves no tile.
+    let scrolledAway: string | null = null;
+    const scrolled = (event: Event) => {
+      disarm();
+      const within = event.target;
+      if (within instanceof Element && frameRef && !within.contains(frameRef)) return;
+      if (hoveredNetwork() !== null) setHoveredNetwork(null);
+      if (hoveredInspectLabel() !== null) setHoveredInspectLabel(null);
+      const shown = hoveredHit();
+      const focused = document.activeElement?.closest?.(`[${MAP_HIT_ATTRIBUTE}]`);
+      const held = focused ? hits()[Number(focused.getAttribute(MAP_HIT_ATTRIBUTE))] : undefined;
+      if (!focused || !held || (shown ? shown.id !== held.id : scrolledAway !== held.id)) {
+        scrolledAway = null;
+        if (hover()) setHover(null);
+        return;
+      }
+      if (!isElementInViewport(focused)) {
+        scrolledAway = held.id;
+        setHover(null);
+      } else {
+        scrolledAway = null;
+        point({ hit: held, element: focused });
+      }
+    };
+    document.addEventListener('pointerdown', press, true);
+    document.addEventListener('keydown', typed, true);
+    window.addEventListener('scroll', scrolled, true);
+    onCleanup(() => {
+      document.removeEventListener('pointerdown', press, true);
+      document.removeEventListener('keydown', typed, true);
+      window.removeEventListener('scroll', scrolled, true);
+    });
+  });
+  const handleSvgClick = (event: MouseEvent) => {
+    if (suppressNextClick) {
+      clearSuppressedClick();
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    const inspected = inspectHitFromEvent(event);
+    if (inspected) {
+      event.preventDefault();
+      openDrawer(inspected.target);
+      return;
+    }
+    const found = hitFromEvent(event);
+    if (!found) return;
+    if (found.hit.inspectTarget) {
+      event.preventDefault();
+      openDrawer(found.hit.inspectTarget, found.hit.id);
+      return;
+    }
+    if (pressedWith !== 'touch') return;
+    const opens = found.element.hasAttribute('href');
+    if (opens && armedAtPress === found.hit.id) return;
+    event.preventDefault();
+    point(found);
+    setArmed(found.hit.id);
+    showPressedTooltip(
+      [
+        found.hit.name,
+        ...hitLines(found.hit, density()),
+        !opens ? '' : found.hit.checkAddress ? 'Tap again to add a check' : 'Tap again to open',
+      ]
+        .filter(Boolean)
+        .join('\n'),
+      found.element,
+    );
+  };
+
+  const handleDownload = async () => {
+    if (exporting()) return;
+    setExporting(true);
+    // Whether names were hidden when Save was pressed, not once it has saved.
+    const saved = { namesHidden: namesHidden() };
+    try {
+      const format = await downloadMapImage(model(), {
+        title: 'Infrastructure map',
+        density: density(),
+        layoutMode: layoutMode(),
+        palette: resolveMapPalette(palette(), darkMode()),
+      });
+      recordInfrastructureMapExport(saved);
+      showSuccess(
+        'Map image saved',
+        format === 'png'
+          ? undefined
+          : 'This map is too large for a PNG, so it was saved as an SVG instead.',
+      );
+    } catch {
+      showError('The map image could not be saved');
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  return (
+    // On a phone the page scrolls, and its last line would end under the
+    // navigation bar by the few pixels the shell leaves every page short.
+    <div class="flex flex-col gap-3 pb-2 md:pb-0" data-testid="infrastructure-map">
+      <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
+        {/* AppLayout already titles the tab for this route with the brand name. */}
+        <PageHeader
+          title="Map"
+          titleMeta={<FeaturePreviewTag feature="infrastructureMap" />}
+          updateDocumentTitle={false}
+        />
+        <Show when={liveModel().attentionCount > 0}>
+          <button
+            type="button"
+            aria-pressed={attentionOnly()}
+            title="Filter map to resources needing attention (Critical and Warning/Degraded). Click to toggle."
+            data-testid="infrastructure-map-attention-filter"
+            class={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium whitespace-nowrap transition-colors focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-500 ${
+              attentionOnly()
+                ? 'border-amber-600 bg-amber-600 text-white hover:bg-amber-700 dark:border-amber-500 dark:bg-amber-500 dark:text-slate-950 dark:hover:bg-amber-400'
+                : 'border-amber-300 bg-amber-100 text-amber-900 hover:bg-amber-200/80 dark:border-amber-700/80 dark:bg-amber-900/30 dark:text-amber-200 dark:hover:bg-amber-900/50'
+            }`}
+            onClick={() => setAttentionOnly((active) => !active)}
+          >
+            <TriangleAlertIcon class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>{liveModel().attentionCount.toLocaleString()} need attention</span>
+            <Show when={attentionOnly()}>
+              <XIcon class="h-3 w-3 shrink-0" aria-hidden="true" />
+            </Show>
+          </button>
+        </Show>
+        <Show when={estateTrafficBytes() >= MAP_TRAFFIC_ACTIVE_BYTES || topActiveMover() !== null}>
+          <button
+            type="button"
+            title={
+              topActiveMover()
+                ? `Top active workload: ${topActiveMover()!.tile.name} (${topActiveMover()!.metricText}). Hover to spotlight, click to inspect live traffic.`
+                : 'Inspect active network and disk activity across the estate'
+            }
+            data-testid="infrastructure-map-traffic-summary"
+            class="inline-flex items-center gap-1.5 rounded-full border border-blue-300 bg-blue-50 px-2.5 py-0.5 text-xs font-medium whitespace-nowrap text-blue-700 tabular-nums transition-colors hover:bg-blue-100 focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500 dark:border-blue-700/80 dark:bg-blue-950/50 dark:text-blue-300 dark:hover:bg-blue-900/50"
+            onClick={() => openDrawer({ kind: 'traffic' })}
+            onMouseEnter={() => setPillSpotlightId(topActiveMover()?.tile.id ?? null)}
+            onMouseLeave={() => setPillSpotlightId(null)}
+            onFocus={() => setPillSpotlightId(topActiveMover()?.tile.id ?? null)}
+            onBlur={() => setPillSpotlightId(null)}
+          >
+            <ActivityIcon class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>
+              {topActiveMover()
+                ? `Live: ${topActiveMover()!.tile.name} · ${topActiveMover()!.metricText}${
+                    topActiveMover()!.otherCount > 0
+                      ? ` (+${topActiveMover()!.otherCount} active)`
+                      : ''
+                  }`
+                : `Live: ${formatSpeed(estateTrafficBytes())}`}
+            </span>
+          </button>
+        </Show>
+        <Show
+          when={
+            liveModel().liveSamplesExpired &&
+            liveModel().latestSampleAtMs !== undefined &&
+            estateTrafficBytes() < MAP_TRAFFIC_ACTIVE_BYTES &&
+            topActiveMover() === null
+          }
+        >
+          <span
+            data-testid="infrastructure-map-stale-samples"
+            title="Live traffic indicators are paused because the latest telemetry sample is older than 2 minutes."
+            class="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface-alt px-2.5 py-0.5 text-xs font-medium whitespace-nowrap text-muted tabular-nums"
+          >
+            <ActivityIcon class="h-3.5 w-3.5 shrink-0 opacity-60" aria-hidden="true" />
+            <span>
+              Last sample {formatSampleAge(liveModel().latestSampleAtMs!, freshnessNowMs())}
+            </span>
+          </span>
+        </Show>
+        <Show when={exposedCount() > 0}>
+          <button
+            type="button"
+            title="Inspect reverse-proxied hostnames and published ports across the estate"
+            data-testid="infrastructure-map-exposed-summary"
+            class="inline-flex items-center gap-1.5 rounded-full border border-indigo-300 bg-indigo-50 px-2.5 py-0.5 text-xs font-medium whitespace-nowrap text-indigo-700 tabular-nums transition-colors hover:bg-indigo-100 focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-500 dark:border-indigo-700/80 dark:bg-indigo-950/50 dark:text-indigo-300 dark:hover:bg-indigo-900/50"
+            onClick={() => openDrawer({ kind: 'exposed' })}
+          >
+            <GlobeIcon class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>{exposedCount().toLocaleString()} exposed</span>
+          </button>
+        </Show>
+        <Show when={networkCount() >= 2}>
+          <button
+            type="button"
+            title="Inspect all networks, VLANs, link speeds, and throughput"
+            data-testid="infrastructure-map-networks-summary"
+            class="inline-flex items-center gap-1.5 rounded-full border border-teal-300 bg-teal-50 px-2.5 py-0.5 text-xs font-medium whitespace-nowrap text-teal-700 tabular-nums transition-colors hover:bg-teal-100 focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-500 dark:border-teal-700/80 dark:bg-teal-950/50 dark:text-teal-300 dark:hover:bg-teal-900/50"
+            onClick={() => openDrawer({ kind: 'all-networks' })}
+          >
+            <NetworkIcon class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>{networkCount().toLocaleString()} networks</span>
+          </button>
+        </Show>
+        <Show when={!liveModel().isEmpty}>
+          <div class="flex w-full flex-wrap items-center gap-1.5 sm:ml-auto sm:w-auto">
+            <div class="relative w-full sm:w-40 sm:flex-none md:w-44 lg:w-52">
+              <SearchIcon
+                class="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-muted"
+                aria-hidden="true"
+              />
+              <input
+                ref={(element) => {
+                  searchInputRef = element;
+                }}
+                type="text"
+                inputMode="search"
+                value={searchQuery()}
+                onInput={(event) => setSearchQuery(event.currentTarget.value)}
+                placeholder="Search map..."
+                aria-label="Search map resources"
+                title="Search across all resources on the map, including grouped overflow items. Press / to focus."
+                data-testid="infrastructure-map-search"
+                class="h-8 w-full rounded-md border border-border bg-surface pr-7 pl-8 text-xs text-base-content placeholder:text-muted focus:border-blue-500 focus:ring-2 focus:ring-blue-500/30 focus:outline-none"
+              />
+              <Show when={searchQuery().length > 0}>
+                <button
+                  type="button"
+                  class="absolute top-1/2 right-1.5 inline-flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-full text-muted hover:bg-surface-hover hover:text-base-content"
+                  aria-label="Clear map search"
+                  onClick={() => setSearchQuery('')}
+                >
+                  <XIcon class="h-3 w-3" aria-hidden="true" />
+                </button>
+              </Show>
+            </div>
+            <FilterButtonGroup
+              variant="compact"
+              ariaLabel="Map layout"
+              data-testid="infrastructure-map-layout"
+              options={LAYOUT_OPTIONS}
+              value={layoutMode()}
+              onChange={(value) => setLayoutMode(value)}
+            />
+            <FilterButtonGroup
+              variant="compact"
+              ariaLabel="Map detail"
+              options={DENSITY_OPTIONS}
+              value={density()}
+              onChange={(value) => setDensityChoice(value)}
+            />
+            <div
+              class="inline-flex items-center rounded-md border border-border bg-surface shadow-xs"
+              role="group"
+              aria-label="Map zoom"
+            >
+              <button
+                type="button"
+                class="inline-flex h-8 w-7 items-center justify-center rounded-l-md text-muted transition-colors hover:bg-surface-hover hover:text-base-content disabled:cursor-not-allowed disabled:opacity-40"
+                aria-label="Zoom out"
+                title="Zoom out"
+                disabled={zoom() <= MIN_ZOOM}
+                onClick={() => setZoomClamped(zoom() - ZOOM_STEP)}
+              >
+                <ZoomOutIcon class="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                class="inline-flex h-8 min-w-11 items-center justify-center border-x border-border px-1.5 text-xs font-medium text-base-content tabular-nums transition-colors hover:bg-surface-hover"
+                aria-label={`Zoom ${Math.round(zoom() * 100)}%, reset to default`}
+                title={
+                  zoom() > MIN_ZOOM
+                    ? 'Reset zoom and pan to default'
+                    : 'Current zoom (Ctrl+scroll or click + to zoom in)'
+                }
+                data-testid="infrastructure-map-zoom-reset"
+                onClick={resetZoom}
+              >
+                {Math.round(zoom() * 100)}%
+              </button>
+              <button
+                type="button"
+                class="inline-flex h-8 w-7 items-center justify-center rounded-r-md text-muted transition-colors hover:bg-surface-hover hover:text-base-content disabled:cursor-not-allowed disabled:opacity-40"
+                aria-label="Zoom in"
+                title="Zoom in"
+                disabled={zoom() >= MAX_ZOOM}
+                onClick={() => setZoomClamped(zoom() + ZOOM_STEP)}
+              >
+                <ZoomInIcon class="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+            <Show when={zoom() > MIN_ZOOM}>
+              <Button
+                variant="secondary"
+                size="sm"
+                class="gap-1"
+                title="Reset zoom and pan to fit"
+                onClick={resetZoom}
+              >
+                <RotateCcwIcon class="h-3.5 w-3.5" aria-hidden="true" />
+                Fit
+              </Button>
+            </Show>
+            <Button
+              variant={liveTraffic() ? 'primaryFlat' : 'secondary'}
+              size="sm"
+              class="gap-1.5"
+              aria-pressed={liveTraffic()}
+              data-testid="infrastructure-map-live-traffic"
+              title="Show live network and disk activity on active workloads and network connectors."
+              onClick={() => setLiveTraffic((active) => !active)}
+            >
+              <ActivityIcon class="h-3.5 w-3.5" aria-hidden="true" />
+              Live traffic
+            </Button>
+            <Button
+              variant={namesHidden() ? 'primaryFlat' : 'secondary'}
+              size="sm"
+              class="gap-1.5"
+              aria-pressed={namesHidden()}
+              title="Replace every name with what the thing is, so the image is safe to post"
+              onClick={toggleNamesHidden}
+            >
+              <EyeOffIcon class="h-3.5 w-3.5" aria-hidden="true" />
+              Hide names
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              class="gap-1.5"
+              disabled={exporting()}
+              title="Save this map as an image file"
+              onClick={() => void handleDownload()}
+            >
+              <DownloadIcon class="h-3.5 w-3.5" aria-hidden="true" />
+              Save image
+            </Button>
+          </div>
+        </Show>
+      </div>
+
+      <Show when={hasActiveFilter() && !liveModel().isEmpty}>
+        <div
+          class="flex flex-wrap items-center gap-2 rounded-md border border-border bg-surface-alt/60 px-3 py-1.5 text-xs text-muted"
+          data-testid="infrastructure-map-filter-bar"
+        >
+          <span>
+            Showing{' '}
+            <strong class="font-semibold text-base-content">
+              {matchedResourceCount().toLocaleString()}
+            </strong>{' '}
+            of {totalResourceCount().toLocaleString()} resources
+          </span>
+          <Show when={attentionOnly()}>
+            <span class="rounded-full border border-amber-300 bg-amber-100/80 px-2 py-0.5 text-[11px] font-medium text-amber-900 dark:border-amber-700/70 dark:bg-amber-900/30 dark:text-amber-200">
+              Critical &amp; Warning
+            </span>
+          </Show>
+          <Show when={activeTrafficOnly()}>
+            <span class="inline-flex items-center gap-1 rounded-full border border-blue-300 bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700 dark:border-blue-700 dark:bg-blue-950/60 dark:text-blue-300">
+              Active traffic
+              <button
+                type="button"
+                aria-label="Clear active traffic filter"
+                class="hover:text-blue-900 dark:hover:text-blue-100"
+                onClick={() => setActiveTrafficOnly(false)}
+              >
+                <XIcon class="h-3 w-3" aria-hidden="true" />
+              </button>
+            </span>
+          </Show>
+          <Show when={activeNetworkLabel()}>
+            {(label) => (
+              <span class="inline-flex items-center gap-1 rounded-full border border-blue-300 bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700 dark:border-blue-700 dark:bg-blue-950/60 dark:text-blue-300">
+                Network: {label()}
+                <button
+                  type="button"
+                  aria-label="Clear network filter"
+                  class="hover:text-blue-900 dark:hover:text-blue-100"
+                  onClick={() => setNetworkFilter(null)}
+                >
+                  <XIcon class="h-3 w-3" aria-hidden="true" />
+                </button>
+              </span>
+            )}
+          </Show>
+          <button
+            type="button"
+            class="ml-auto font-medium text-blue-600 hover:underline dark:text-blue-400"
+            onClick={clearFilters}
+          >
+            Clear filters
+          </button>
+        </div>
+      </Show>
+
+      <div
+        ref={(element) => {
+          stageRef = element;
+        }}
+        class="flex min-w-0 flex-col gap-3"
+        data-testid="infrastructure-map-stage"
+        onPointerLeave={(event) => {
+          if (!isTouch(event)) {
+            clearPointerInspection();
+          }
+        }}
+      >
+        <div
+          ref={(element) => {
+            frameRef = element;
+            observed.setElement(element);
+          }}
+          class="min-w-0"
+        >
+          <Show
+            when={fitted()}
+            fallback={
+              <Show
+                when={!loading() && liveModel().isEmpty}
+                fallback={<div class="p-6 text-sm text-muted">Drawing the map...</div>}
+              >
+                <Show
+                  when={Boolean(loadError())}
+                  fallback={
+                    <EmptyState
+                      icon={<MapIcon class="h-6 w-6" aria-hidden="true" />}
+                      title="Nothing to draw yet"
+                      description={
+                        canAddSystem()
+                          ? 'The map draws itself from the systems Cerberus monitors. Add one and it appears here.'
+                          : 'The map draws itself from the systems Cerberus monitors. None has been added yet. Ask a Cerberus administrator to add one.'
+                      }
+                      actions={
+                        <Show when={canAddSystem()}>
+                          <ButtonLink
+                            href={buildInfrastructureWorkspacePath()}
+                            variant="secondary"
+                            size="sm"
+                          >
+                            Add a system
+                          </ButtonLink>
+                        </Show>
+                      }
+                    />
+                  }
+                >
+                  <EmptyState
+                    icon={<TriangleAlertIcon class="h-6 w-6 text-amber-500" aria-hidden="true" />}
+                    title="Could not load the map"
+                    description="Cerberus could not load your monitored resources. Check the connection and try again."
+                    actions={
+                      <Button variant="secondary" size="sm" onClick={() => void refetch?.()}>
+                        Try again
+                      </Button>
+                    }
+                  />
+                </Show>
+              </Show>
+            }
+          >
+            {(current) => (
+              <Show
+                when={hasVisibleMatches()}
+                fallback={
+                  <EmptyState
+                    icon={<SearchIcon class="h-6 w-6" aria-hidden="true" />}
+                    title="No matching resources"
+                    description="No resources on the map match the active search or filter criteria."
+                    actions={
+                      <Button variant="secondary" size="sm" onClick={clearFilters}>
+                        Clear filters
+                      </Button>
+                    }
+                  />
+                }
+              >
+                <div
+                  ref={(element) => {
+                    viewportRef = element;
+                  }}
+                  data-testid="infrastructure-map-viewport"
+                  class={
+                    zoom() > MIN_ZOOM
+                      ? `relative overflow-hidden rounded-lg border border-border/70 bg-surface/40 ${
+                          dragging() ? 'cursor-grabbing' : 'cursor-grab'
+                        }`
+                      : 'relative'
+                  }
+                  style={
+                    zoom() > MIN_ZOOM && !space()?.phone
+                      ? { height: `${Math.floor(current().scene.height * current().scale)}px` }
+                      : undefined
+                  }
+                  onPointerDown={handleViewportPointerDown}
+                  onPointerMove={handleViewportPointerMove}
+                  onPointerUp={endViewportDrag}
+                  onPointerCancel={endViewportDrag}
+                  onWheel={handleViewportWheel}
+                >
+                  <div
+                    style={
+                      zoom() > MIN_ZOOM
+                        ? {
+                            transform: `translate3d(${pan().x}px, ${pan().y}px, 0) scale(${zoom()})`,
+                            'transform-origin': 'center top',
+                          }
+                        : undefined
+                    }
+                  >
+                    <svg
+                      ref={(element) => {
+                        setSvgElement(element);
+                        // In the capture phase, so it runs before the router's own
+                        // click handler, which follows links.
+                        element.addEventListener('click', handleSvgClick, true);
+                        onCleanup(() => {
+                          element.removeEventListener('click', handleSvgClick, true);
+                          setSvgElement(undefined);
+                        });
+                      }}
+                      class="mx-auto block max-w-full select-none"
+                      width={Math.floor(current().scene.width * current().scale)}
+                      height={Math.floor(current().scene.height * current().scale)}
+                      viewBox={`0 0 ${current().scene.width} ${current().scene.height}`}
+                      role="group"
+                      aria-label="Infrastructure map"
+                      aria-describedby="infrastructure-map-keys"
+                      onPointerOver={(event) => {
+                        if (!isTouch(event)) setByKeys(false);
+                        showFor(event);
+                      }}
+                      onPointerLeave={(event) => {
+                        if (isTouch(event)) return;
+                        const next = event.relatedTarget;
+                        if (next instanceof Node && stageRef?.contains(next)) return;
+                        clearPointerInspection();
+                      }}
+                      onKeyDown={handleKey}
+                      onFocusIn={handleFocusIn}
+                      onFocusOut={(event) => {
+                        if (redrawingSvg) return;
+                        const next = event.relatedTarget;
+                        if (next instanceof Node && svgElement()?.contains(next)) return;
+                        setFocusedHitId(null);
+                        setFocusInspectorDismissed(false);
+                        if (armed() === null) {
+                          clearInspection();
+                        }
+                      }}
+                    />
+                  </div>
+                </div>
+              </Show>
+            )}
+          </Show>
+          <Show when={fitted() && hasVisibleMatches()}>
+            <p id="infrastructure-map-keys" class="sr-only">
+              Arrow keys move between tiles. Home and End go to the first and last. Tab leaves the
+              map.
+            </p>
+          </Show>
+        </div>
+
+        <Show when={scene()}>
+          <div class="relative min-w-0" data-testid="infrastructure-map-footer">
+            <ul
+              ref={(element) => {
+                legendRef = element;
+                // The legend arrives after the first drawing, and wraps to more
+                // lines as the window narrows. Either way the map gets less room.
+                // Keeping it in normal flow (visibility: hidden while inspecting)
+                // guarantees hover/focus never changes footer height or resizes the map.
+                if (typeof ResizeObserver === 'undefined') return;
+                const observer = new ResizeObserver(() => requestAnimationFrame(measure));
+                observer.observe(element);
+                onCleanup(() => {
+                  observer.disconnect();
+                  legendRef = undefined;
+                });
+              }}
+              class={`flex min-h-7 flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted ${
+                showHoverInspector() ? 'invisible pointer-events-none' : ''
+              }`}
+              aria-label="Legend"
+              aria-hidden={showHoverInspector() ? 'true' : undefined}
+              onFocusIn={() => {
+                setLegendHasFocus(true);
+                clearInspection();
+              }}
+              onFocusOut={(event) => {
+                const next = event.relatedTarget;
+                if (!(next instanceof Node && legendRef?.contains(next))) {
+                  setLegendHasFocus(false);
+                }
+              }}
+            >
+              <For each={LEGEND}>
+                {([variant, label]) => (
+                  <li class="inline-flex items-center gap-1.5">
+                    <StatusDot variant={variant} size="sm" />
+                    {label}
+                  </li>
+                )}
+              </For>
+              <li class="inline-flex items-center gap-1.5">
+                <span
+                  class="inline-block h-2 w-2 shrink-0 rounded-full border-[1.5px] border-slate-400"
+                  aria-hidden="true"
+                />
+                Off
+              </li>
+              <Show when={liveTraffic() && !model().liveSamplesExpired}>
+                <li
+                  class="inline-flex items-center gap-1.5"
+                  data-testid="infrastructure-map-legend-traffic"
+                  title="Blue glow, line width, and moving packets scale with live transfer rate on active network links"
+                >
+                  <span class="inline-flex items-center gap-1" aria-hidden="true">
+                    <span class="inline-block w-3 shrink-0 border-t-[1.5px] border-dashed border-blue-600/50 dark:border-blue-400/50" />
+                    <span class="text-[10px]">→</span>
+                    <span class="inline-flex items-center">
+                      <span class="inline-block h-[3px] w-3.5 rounded-full bg-blue-600/85 dark:bg-blue-400/90" />
+                      <span class="-ml-1.5 inline-block h-2 w-2 rounded-full bg-blue-600 ring-2 ring-blue-500/35 dark:bg-blue-300 dark:ring-blue-400/40" />
+                    </span>
+                  </span>
+                  Live flow: light → heavy
+                </li>
+              </Show>
+              <Show when={activeDiagram()?.hasLinkSpeeds}>
+                <li
+                  class="inline-flex items-center gap-1.5"
+                  data-testid="infrastructure-map-legend-speed"
+                  title="Base connector line width reflects reported physical NIC speed"
+                >
+                  <span class="inline-flex items-center gap-1" aria-hidden="true">
+                    <span class="inline-block h-[3px] w-3.5 rounded-full bg-slate-400 dark:bg-slate-500" />
+                    <span class="text-[10px]">10G</span>
+                    <span class="inline-block h-[1.5px] w-3.5 rounded-full bg-slate-400 dark:bg-slate-500" />
+                    <span class="text-[10px]">1G</span>
+                  </span>
+                  Link speed
+                </li>
+              </Show>
+              {/* State upfront that the map is passive, and link the guide for details. */}
+              <li class="ml-auto">
+                Built passively from monitored data (no network scanning).{' '}
+                <a href={MAP_DOC_URL} class="underline underline-offset-2 hover:text-base-content">
+                  How the map works
+                </a>
+              </li>
+            </ul>
+            <Show when={showHoverInspector() ? inspectorSummary() : null}>
+              {(summary) => (
+                <section
+                  aria-label="Inspected item"
+                  data-testid="infrastructure-map-inspector"
+                  class="absolute inset-0 flex min-w-0 items-center overflow-hidden rounded-xs border border-border/80 bg-surface-alt/95 px-2.5 text-xs"
+                >
+                  <div
+                    id="infrastructure-map-inspector-content"
+                    class="flex min-w-0 flex-1 items-center gap-x-2.5 overflow-hidden"
+                  >
+                    <span class="inline-flex min-w-0 shrink items-center gap-1.5 overflow-hidden">
+                      <Show
+                        when={summary().dotColor}
+                        fallback={
+                          <Show
+                            when={!summary().dotHollow}
+                            fallback={
+                              <span
+                                class="inline-block h-2 w-2 shrink-0 rounded-full border-[1.5px] border-slate-400"
+                                aria-hidden="true"
+                              />
+                            }
+                          >
+                            <StatusDot variant={summary().dotVariant ?? 'muted'} size="sm" />
+                          </Show>
+                        }
+                      >
+                        {(color) => (
+                          <span
+                            class="inline-block h-2 w-2 shrink-0 rounded-full"
+                            style={{ background: color() }}
+                            aria-hidden="true"
+                          />
+                        )}
+                      </Show>
+                      <span class="min-w-[72px] shrink truncate font-semibold text-base-content">
+                        {summary().name}
+                      </span>
+                      <Show when={summary().meta}>
+                        {(meta) => (
+                          <span class="min-w-0 shrink-[2] truncate text-muted">{meta()}</span>
+                        )}
+                      </Show>
+                    </span>
+                    <Show when={summary().anomalies.length > 0}>
+                      <span class="inline-flex shrink-0 items-center gap-x-2 whitespace-nowrap">
+                        <span class="shrink-0 text-border" aria-hidden="true">
+                          |
+                        </span>
+                        <For each={summary().anomalies}>
+                          {(anomaly, index) => (
+                            <>
+                              <Show when={index() > 0}>
+                                <span class="shrink-0 text-border" aria-hidden="true">
+                                  ·
+                                </span>
+                              </Show>
+                              <span
+                                data-map-inspector-anomaly={anomaly.tone}
+                                class={`shrink-0 font-semibold ${
+                                  anomaly.tone === 'danger'
+                                    ? 'text-red-700 dark:text-red-300'
+                                    : 'text-amber-700 dark:text-amber-300'
+                                }`}
+                              >
+                                {anomaly.text}
+                              </span>
+                            </>
+                          )}
+                        </For>
+                      </span>
+                    </Show>
+                    <Show when={summary().fields.length > 0}>
+                      <div class="flex min-w-0 flex-1 items-center gap-x-2 overflow-hidden whitespace-nowrap">
+                        <For each={summary().fields}>
+                          {(field, index) => (
+                            <>
+                              <span class="shrink-0 text-border" aria-hidden="true">
+                                {index() === 0 && summary().anomalies.length === 0 ? '|' : '·'}
+                              </span>
+                              <span
+                                class={`shrink-0 ${
+                                  field.tone === 'metric'
+                                    ? 'tabular-nums text-base-content'
+                                    : 'text-muted'
+                                }`}
+                              >
+                                {field.text}
+                              </span>
+                            </>
+                          )}
+                        </For>
+                      </div>
+                    </Show>
+                    <Show when={summary().hint}>
+                      {(hint) => (
+                        <span class="ml-auto shrink-0 whitespace-nowrap text-[11px] text-muted">
+                          {hint()}
+                        </span>
+                      )}
+                    </Show>
+                  </div>
+                </section>
+              )}
+            </Show>
+          </div>
+        </Show>
+      </div>
+
+      <InfrastructureMapDrawer
+        target={drawerTarget()}
+        diagram={drawerDiagram()}
+        activeNetworkId={networkFilter()}
+        activeTrafficOnly={activeTrafficOnly()}
+        hrefForResourceId={hrefForResourceId}
+        onSelectTarget={(next) => setDrawerTarget(next)}
+        onFilterByNetwork={(next) => setNetworkFilter(next)}
+        onFilterByActiveTraffic={(active) => setActiveTrafficOnly(active)}
+        onClose={closeDrawer}
+      />
+    </div>
+  );
+}
+
+export default InfrastructureMapSurface;
