@@ -1,32 +1,96 @@
-# Cerberus
+<p align="center">
+  <img src="assets/banner.svg" alt="Cerberus – self-hosted monitoring and management for Proxmox" width="100%">
+</p>
 
-Cerberus ist ein selbst gehostetes Web-Panel für einen Proxmox-Server: Überwachung von
-Proxmox VE, Proxmox Backup Server, Mail Gateway, Docker, Kubernetes, TrueNAS und
-einzelnen Maschinen – und dazu eine Verwaltungsseite, mit der man Gäste anlegt, startet,
+<p align="center">
+  <a href="LICENSE"><img alt="Lizenz: MIT" src="https://img.shields.io/badge/Lizenz-MIT-e11d48?style=flat-square&labelColor=0f0f0f"></a>
+  <img alt="Version 6.10.0" src="https://img.shields.io/badge/Version-6.10.0-e11d48?style=flat-square&labelColor=0f0f0f">
+  <img alt="Proxmox VE 8 und 9" src="https://img.shields.io/badge/Proxmox_VE-8_%7C_9-e57000?style=flat-square&labelColor=0f0f0f&logo=proxmox&logoColor=white">
+  <img alt="Debian 12 und 13" src="https://img.shields.io/badge/Debian-12_%7C_13-a81d33?style=flat-square&labelColor=0f0f0f&logo=debian&logoColor=white">
+  <img alt="Go 1.26" src="https://img.shields.io/badge/Go-1.26-00add8?style=flat-square&labelColor=0f0f0f&logo=go&logoColor=white">
+  <img alt="SolidJS" src="https://img.shields.io/badge/SolidJS-TypeScript-2c4f7c?style=flat-square&labelColor=0f0f0f&logo=solid&logoColor=white">
+  <img alt="Sprachen: Deutsch und Englisch" src="https://img.shields.io/badge/Sprache-DE_%7C_EN-78716c?style=flat-square&labelColor=0f0f0f">
+</p>
+
+<p align="center">
+  <a href="#-installation">Installation</a> ·
+  <a href="#%EF%B8%8F-einstellungen">Einstellungen</a> ·
+  <a href="#-verwaltung-managejson">Verwaltung</a> ·
+  <a href="#-aktualisieren-und-entfernen">Aktualisieren</a> ·
+  <a href="#-entwicklung">Entwicklung</a> ·
+  <a href="TRANSLATION.md">Übersetzung</a>
+</p>
+
+---
+
+**Cerberus** ist ein selbst gehostetes Web-Panel für einen Proxmox-Server. Es überwacht
+Proxmox VE, Proxmox Backup Server, Mail Gateway, Docker, Kubernetes, TrueNAS und einzelne
+Maschinen – und bringt eine Verwaltungsseite mit, auf der man Gäste anlegt, startet,
 umkonfiguriert und löscht, Docker-Container steuert und SSH-Schlüssel pflegt.
 
+```bash
+git clone <URL-dieses-Repos> cerberus && cd cerberus && ./install.sh
+```
+
+> **English:** Cerberus is a self-hosted monitoring and management panel for Proxmox
+> hosts, forked from [Pulse](https://github.com/rcourtman/Pulse) 6.10.0. The interface is
+> bilingual (German/English, switchable in the top bar). `./install.sh` builds and
+> installs it on Debian or Proxmox VE. This README is in German; the installer and its
+> `--help` are in English.
+
+## ✨ Was Cerberus kann
+
+<table>
+<tr>
+<td width="50%" valign="top">
+
+### 📊 Überwachen
+
+- Proxmox VE: Knoten, Gäste, Speicher, Backups, Ceph, Replikation
+- Proxmox Backup Server und Mail Gateway
+- Docker, Kubernetes, TrueNAS, vSphere
+- einzelne Maschinen über den Agenten
+- Verfügbarkeitsprüfungen für Webseiten und Dienste
+- Alarme per E-Mail, Webhook, ntfy, Gotify und mehr
+
+</td>
+<td width="50%" valign="top">
+
+### 🛠️ Verwalten
+
+- Gäste (LXC und VM) anlegen, starten, stoppen, ändern, löschen
+- Vorlagen und ISOs herunterladen, Konsole im Browser
+- Sicherungen und Snapshots eines Gastes
+- Docker-Container auf eingetragenen Hosts steuern
+- SSH-Schlüssel des Hosts und aller Container pflegen
+- Webseiten (nginx) und Datenbanken auf einen Blick
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+### 🌍 Zweisprachig
+
+Deutsch und Englisch, umschaltbar oben rechts. Fachbegriffe und Eigennamen bleiben
+unübersetzt. Stand je Bereich: [TRANSLATION.md](TRANSLATION.md).
+
+</td>
+<td width="50%" valign="top">
+
+### 🔒 Zurückhaltend
+
+Der Dienst läuft ohne Root-Rechte. Verwaltung nutzt einen eigenen, getrennten
+Proxmox-Token. Telemetrie und automatische Updates sind ab Werk aus.
+
+</td>
+</tr>
+</table>
+
 Cerberus ist ein Fork von [Pulse](https://github.com/rcourtman/Pulse) 6.10.0 (MIT-Lizenz)
-und ein unabhängiges Projekt, siehe [NOTICE.md](NOTICE.md).
+und ein unabhängiges Projekt – siehe [NOTICE.md](NOTICE.md).
 
-> *English summary:* Cerberus is a self-hosted monitoring and management panel for
-> Proxmox hosts, forked from Pulse 6.10.0. The interface is bilingual (German/English,
-> switchable in the top bar). `./install.sh` builds and installs it on Debian or
-> Proxmox VE. This README is in German; the installer and its `--help` are in English.
-
-## Was Cerberus gegenüber Pulse anders macht
-
-- **Übersichtsseite mit Verwaltung** (Reiter *Gäste*, *Docker*, *Webseiten*, *Datenbanken*,
-  *Sicherung*, *SSH-Schlüssel*, *Server*):
-  - Proxmox-Gäste (LXC und VM) anlegen, starten/stoppen, Ressourcen ändern, Platten
-    vergrößern, löschen; Vorlagen und ISOs herunterladen; Konsole im Browser.
-  - Docker-Container auf eingetragenen Docker-Hosts steuern.
-  - SSH-Schlüssel des Hosts und aller Container ansehen, hinzufügen und entfernen.
-  - Webseiten (nginx) und Datenbanken in den Containern auf einen Blick.
-- **Zweisprachige Oberfläche** (Deutsch/Englisch, Umschalter oben rechts).
-- **Eigenes Erscheinungsbild.**
-- Telemetrie und automatische Updates sind in der Standardinstallation abgeschaltet.
-
-### Stand der Übersetzung
+## 🌐 Stand der Übersetzung
 
 | Bereich | Deutsch |
 | --- | --- |
@@ -41,7 +105,7 @@ Fachbegriffe und Eigennamen (Container, Node, Ceph, Quorum, Sync, Prune …) ble
 absichtlich unübersetzt. Spanisch und Französisch aus Pulse fallen bei fehlenden Texten
 auf Englisch zurück.
 
-## Voraussetzungen
+## 📋 Voraussetzungen
 
 - Debian 12/13 oder Proxmox VE 8/9, `amd64` oder `arm64`, systemd, root-Zugang
 - ca. 2 GB freier Arbeitsspeicher und 3 GB Plattenplatz für den Build
@@ -50,7 +114,7 @@ auf Englisch zurück.
 Go und Node.js müssen nicht vorinstalliert sein: Der Installer lädt passende Versionen
 nach `/var/cache/cerberus-build`, ohne das System zu verändern.
 
-## Installation
+## 🚀 Installation
 
 ```bash
 git clone <URL-dieses-Repos> cerberus
@@ -98,7 +162,7 @@ Eine passende nginx-Konfiguration liegt in
 4. Unter *Einstellungen* den Proxmox-Server verbinden (API-Token, nur lesend genügt
    für die Überwachung).
 
-## Einstellungen
+## ⚙️ Einstellungen
 
 ### Dienst (Umgebungsvariablen)
 
@@ -147,7 +211,7 @@ Einstellungen, Zugangsdaten (verschlüsselt, Schlüssel in `.encryption.key`) un
 Messwert-Datenbank `metrics.db`. Für ein Backup genügt dieses Verzeichnis; ohne
 `.encryption.key` sind die `.enc`-Dateien nicht lesbar.
 
-### Verwaltung (`manage.json`)
+## 🧰 Verwaltung (`manage.json`)
 
 Die Überwachung arbeitet mit einem nur lesenden Proxmox-Token. Für die
 Verwaltungsfunktionen (Gäste anlegen, ändern, löschen) nutzt Cerberus bewusst einen
@@ -177,7 +241,7 @@ trotzdem.
 
 Alle Verwaltungsaufrufe verlangen eine angemeldete Administratorsitzung.
 
-### Root-Helfer (`--with-helpers`)
+## 🔑 Root-Helfer (`--with-helpers`)
 
 Cerberus selbst läuft ohne Root-Rechte (`ProtectSystem=strict`). Was Root braucht,
 erledigen zwei kleine Programme, die nur über Dateien mit dem Panel sprechen:
@@ -202,7 +266,7 @@ Die Statustexte, die diese beiden Helfer selbst schreiben, sind Deutsch.
 Der Reiter *Sicherung* (GitLab-Backups) braucht einen weiteren Helfer, der in diesem
 Repository nicht enthalten ist; ohne ihn bleibt der Reiter leer.
 
-### Agenten
+## 🛰️ Agenten
 
 Für Maschinen ohne Proxmox-API (einzelne Server, Docker-Hosts) gibt es den Agenten:
 
@@ -216,7 +280,7 @@ Den Token legt man in der Oberfläche unter *Einstellungen → API-Token* an. Di
 Installationsbefehle, die die Oberfläche für Agenten anzeigt, stammen noch von Pulse
 und laden dessen Agenten – für Cerberus den Agenten wie oben selbst bauen.
 
-## Aktualisieren und Entfernen
+## 🔄 Aktualisieren und Entfernen
 
 ```bash
 git pull
@@ -232,7 +296,7 @@ git pull
 
 `--uninstall` lässt `/etc/cerberus` stehen.
 
-## Entwicklung
+## 💻 Entwicklung
 
 ```
 cmd/pulse/                 Server (wird als "cerberus" gebaut)
@@ -259,7 +323,12 @@ stehen.
 Die Testsuite von Pulse liegt weiter im Quellbaum, ist aber nicht an die
 umbenannten Texte angepasst; ein Teil der Tests schlägt deshalb fehl.
 
-## Lizenz
+## 📄 Lizenz
 
 MIT, siehe [LICENSE](LICENSE). Cerberus basiert auf Pulse von rcourtman; dessen
 Urheberrechtshinweis bleibt erhalten ([NOTICE.md](NOTICE.md)).
+
+<p align="center">
+  <img src="assets/logo.svg" alt="" width="56"><br>
+  <sub>Cerberus · MIT · basiert auf Pulse von rcourtman</sub>
+</p>
