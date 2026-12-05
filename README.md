@@ -29,7 +29,7 @@ machines – and adds a management page where you create, start, reconfigure and
 guests, control Docker containers and look after SSH keys.
 
 ```bash
-git clone <repo-url> cerberus && cd cerberus && ./install.sh
+git clone https://github.com/gnurab/cerberus.git cerberus && cd cerberus && ./install.sh
 ```
 
 ## ✨ What Cerberus does
@@ -111,7 +111,7 @@ versions to `/var/cache/cerberus-build` without changing the system.
 ## 🚀 Installation
 
 ```bash
-git clone <repo-url> cerberus
+git clone https://github.com/gnurab/cerberus.git cerberus
 cd cerberus
 ./install.sh
 ```

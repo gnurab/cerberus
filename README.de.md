@@ -29,7 +29,7 @@ Maschinen – und bringt eine Verwaltungsseite mit, auf der man Gäste anlegt, s
 umkonfiguriert und löscht, Docker-Container steuert und SSH-Schlüssel pflegt.
 
 ```bash
-git clone <URL-dieses-Repos> cerberus && cd cerberus && ./install.sh
+git clone https://github.com/gnurab/cerberus.git cerberus && cd cerberus && ./install.sh
 ```
 
 ## ✨ Was Cerberus kann
@@ -111,7 +111,7 @@ nach `/var/cache/cerberus-build`, ohne das System zu verändern.
 ## 🚀 Installation
 
 ```bash
-git clone <URL-dieses-Repos> cerberus
+git clone https://github.com/gnurab/cerberus.git cerberus
 cd cerberus
 ./install.sh
 ```
