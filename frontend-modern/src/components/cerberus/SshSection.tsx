@@ -1,6 +1,7 @@
 import { For, Show, createMemo, createSignal, onCleanup, onMount, type Component } from 'solid-js';
 
 import { Button } from '@/components/shared/Button';
+import { t } from '@/i18n';
 
 import { agoText } from './ExtrasSections';
 import {
@@ -112,7 +113,7 @@ const typeLabel = (key: { type: string; bits?: number }) => {
   if (key.type === 'ssh-rsa') return key.bits ? `RSA ${key.bits}` : 'RSA';
   if (key.type === 'ssh-dss') return 'DSA';
   if (key.type.startsWith('ecdsa-')) return `ECDSA ${key.type.slice(-3)}`;
-  if (key.type.startsWith('sk-')) return 'Sicherheitsschlüssel';
+  if (key.type.startsWith('sk-')) return t('ovx.ssh.securityKey');
   return key.type;
 };
 
@@ -134,19 +135,19 @@ const fingerprintOf = async (line: string) => {
 
 /** How one can log in to a machine, judged from sshd's settings and the keys found. */
 const access = (m: Machine): { tone: Tone; text: string } => {
-  if (m.state === 'stopped') return { tone: 'off', text: 'gestoppt' };
-  if (m.state === 'unsupported') return { tone: 'off', text: 'VM, nicht auslesbar' };
-  if (m.state !== 'running') return { tone: 'bad', text: m.note || 'nicht lesbar' };
+  if (m.state === 'stopped') return { tone: 'off', text: t('ovx.ssh.accessStopped') };
+  if (m.state === 'unsupported') return { tone: 'off', text: t('ovx.ssh.accessUnsupported') };
+  if (m.state !== 'running') return { tone: 'bad', text: m.note || t('ovx.ssh.accessUnreadable') };
   const sshd = m.sshd ?? {};
-  if (!sshd.port) return { tone: 'off', text: 'kein SSH-Dienst' };
+  if (!sshd.port) return { tone: 'off', text: t('ovx.ssh.accessNoSshd') };
   const users = m.users ?? [];
   if (sshd.passwordauthentication === 'yes' && (sshd.permitrootlogin === 'yes' || users.some((u) => u.name !== 'root'))) {
-    return { tone: 'warn', text: 'Passwort-Anmeldung möglich' };
+    return { tone: 'warn', text: t('ovx.ssh.accessPassword') };
   }
   const rootAllowed = sshd.permitrootlogin !== 'no';
   return users.some((u) => u.keys.length > 0 && (u.name !== 'root' || rootAllowed))
-    ? { tone: 'ok', text: 'nur mit Schlüssel' }
-    : { tone: 'off', text: 'kein Zugang hinterlegt' };
+    ? { tone: 'ok', text: t('ovx.ssh.accessKeyOnly') }
+    : { tone: 'off', text: t('ovx.ssh.accessNone') };
 };
 
 const machineKind = (m: Machine) => (m.kind === 'host' ? 'Host' : `${m.kind === 'lxc' ? 'Container' : 'VM'} ${m.vmid}`);
@@ -224,7 +225,7 @@ export const SshSection: Component<{ onData?: (summary: SshSummary) => void }> =
         return result;
       }
     }
-    throw new Error('Der Schlüsseldienst antwortet nicht – läuft cerberus-ssh.path auf dem Server?');
+    throw new Error(t('ovx.ssh.helperSilent'));
   };
 
   const refresh = async (quiet = false) => {
@@ -257,11 +258,12 @@ export const SshSection: Component<{ onData?: (summary: SshSummary) => void }> =
     const failed = result.items.filter((i) => !i.ok);
     if (failed.length === 0) return setNotice({ kind: 'ok', text: done });
     const worked = result.items.length - failed.length;
+    const details = failed.map((i) => `${title(i)} – ${i.message}`).join('; ');
     setNotice({
       kind: 'error',
-      text: `${worked ? `${worked} erledigt, ` : ''}${failed.length} nicht: ${failed
-        .map((i) => `${title(i)} – ${i.message}`)
-        .join('; ')}`,
+      text: worked
+        ? t('ovx.ssh.reportPartial', { worked, failed: failed.length, details })
+        : t('ovx.ssh.reportFailed', { failed: failed.length, details }),
     });
   };
 
@@ -281,9 +283,9 @@ export const SshSection: Component<{ onData?: (summary: SshSummary) => void }> =
   const copy = async (text: string, what: string) => {
     try {
       await navigator.clipboard.writeText(text);
-      setNotice({ kind: 'ok', text: `${what} kopiert.` });
+      setNotice({ kind: 'ok', text: t('ovx.ssh.copied', { what }) });
     } catch {
-      setNotice({ kind: 'error', text: 'Kopieren hat der Browser nicht erlaubt.' });
+      setNotice({ kind: 'error', text: t('ovx.ssh.copyDenied') });
     }
   };
 
@@ -324,7 +326,7 @@ export const SshSection: Component<{ onData?: (summary: SshSummary) => void }> =
     submit(async () => {
       const targets = addTargets().map(({ target, user }) => ({ target, user }));
       const result = await request('ssh/add', { key: addLine(), targets });
-      report(result, targets.length === 1 ? `Schlüssel für ${title(targets[0])} hinterlegt.` : `Schlüssel an ${targets.length} Stellen hinterlegt.`);
+      report(result, targets.length === 1 ? t('ovx.ssh.addedOne', { place: title(targets[0]) }) : t('ovx.ssh.addedMany', { count: targets.length }));
     });
 
   /* ---------------------------------------------------------------- remove */
@@ -332,7 +334,7 @@ export const SshSection: Component<{ onData?: (summary: SshSummary) => void }> =
   const remove = (key: KeyInfo, places: Place[]) =>
     submit(async () => {
       const result = await request('ssh/remove', { fingerprint: key.fingerprint, targets: places });
-      report(result, places.length === 1 ? `Schlüssel bei ${title(places[0])} entfernt.` : `Schlüssel an ${places.length} Stellen entfernt.`);
+      report(result, places.length === 1 ? t('ovx.ssh.removedOne', { place: title(places[0]) }) : t('ovx.ssh.removedMany', { count: places.length }));
     });
 
   /* ---------------------------------------------------------------- keygen */
@@ -344,7 +346,7 @@ export const SshSection: Component<{ onData?: (summary: SshSummary) => void }> =
     submit(async () => {
       const place = { target, user: keygenUser() };
       const result = await request('ssh/keygen', place);
-      report(result, `Schlüsselpaar für ${title(place)} erzeugt. Der öffentliche Teil steht jetzt in der Liste.`);
+      report(result, t('ovx.ssh.keygenDone', { place: title(place) }));
     });
 
   /* ---------------------------------------------------------------- menu */
@@ -364,12 +366,12 @@ export const SshSection: Component<{ onData?: (summary: SshSummary) => void }> =
       const users = (m.users ?? []).filter((u) => u.readable);
       return [
         {
-          label: 'Schlüssel hinterlegen …',
+          label: t('ovx.ssh.menuAddKey'),
           disabled: !m.writable || users.length === 0,
           onSelect: () => openAdd(null, users.length === 1 ? [{ target: m.target, user: users[0].name }] : []),
         },
         {
-          label: 'Schlüsselpaar erzeugen …',
+          label: t('ovx.ssh.menuKeygen'),
           disabled: !m.writable || !m.keygen || keygenUsers(m.target).length === 0,
           onSelect: () => {
             setKeygenUser(keygenUsers(m.target).find((u) => u.name !== 'root')?.name ?? keygenUsers(m.target)[0]?.name ?? '');
@@ -377,24 +379,24 @@ export const SshSection: Component<{ onData?: (summary: SshSummary) => void }> =
             setDialog({ type: 'keygen', target: m.target });
           },
         },
-        { label: 'Verbindung und Fingerabdruck', divider: true, onSelect: () => setDialog({ type: 'info', target: m.target }) },
+        { label: t('ovx.ssh.menuInfo'), divider: true, onSelect: () => setDialog({ type: 'info', target: m.target }) },
       ];
     }
     const user = (m.users ?? []).find((u) => u.name === at.user);
     const key = (at.own ? user?.identities : user?.keys)?.find((k) => k.fingerprint === at.fingerprint);
     if (!key) return [];
     const line = key.comment ? `${key.key} ${key.comment}` : key.key;
-    const items: MenuItem[] = [{ label: 'Öffentlichen Schlüssel kopieren', onSelect: () => void copy(line, 'Öffentlicher Schlüssel') }];
+    const items: MenuItem[] = [{ label: t('ovx.ssh.menuCopyPublic'), onSelect: () => void copy(line, t('ovx.ssh.publicKey')) }];
     const everywhere = (placesOf().get(key.fingerprint) ?? []).filter((p) => machine(p.target)?.writable);
     items.push({
-      label: at.own ? 'Als Zugang hinterlegen …' : 'Auf weitere verteilen …',
+      label: at.own ? t('ovx.ssh.menuUseAsAccess') : t('ovx.ssh.menuDistribute'),
       disabled: key.weak || !!key.options,
       onSelect: () => openAdd(key, []),
     });
     if (!at.own) {
       const here = { target: at.target, user: at.user };
       items.push({
-        label: 'Hier entfernen …',
+        label: t('ovx.ssh.menuRemoveHere'),
         danger: true,
         divider: true,
         disabled: !m.writable || !!key.system,
@@ -405,7 +407,7 @@ export const SshSection: Component<{ onData?: (summary: SshSummary) => void }> =
       });
       if (everywhere.length > 1) {
         items.push({
-          label: `Überall entfernen (${everywhere.length}) …`,
+          label: t('ovx.ssh.menuRemoveEverywhere', { count: everywhere.length }),
           danger: true,
           onSelect: () => {
             setFormError('');
@@ -423,10 +425,11 @@ export const SshSection: Component<{ onData?: (summary: SshSummary) => void }> =
   const summary = () => {
     const s = state();
     if (!s) return undefined;
-    if (!s.helper) return 'Der Schlüsseldienst ist auf dem Server nicht eingerichtet';
-    if (!s.status?.updated) return 'Wird ausgelesen …';
+    if (!s.helper) return t('ovx.ssh.helperMissing');
+    if (!s.status?.updated) return t('ovx.ssh.reading');
     const running = machines().filter((m) => m.state === 'running').length;
-    return `${keyCount()} ${keyCount() === 1 ? 'Schlüssel' : 'verschiedene Schlüssel'} auf ${running} Maschinen · Stand ${agoText(s.status.updated)}`;
+    const params = { count: keyCount(), machines: running, ago: agoText(s.status.updated) };
+    return keyCount() === 1 ? t('ovx.ssh.summarySg', params) : t('ovx.ssh.summaryPl', params);
   };
 
   const KeyRow: Component<{ m: Machine; user: UserInfo; k: KeyInfo; first: boolean; own: boolean }> = (row) => {
@@ -436,21 +439,23 @@ export const SshSection: Component<{ onData?: (summary: SshSummary) => void }> =
       <tr class={TROW}>
         <td class={`${TD} whitespace-nowrap align-top font-medium text-base-content`}>{row.first ? row.user.name : ''}</td>
         <td class={`${TD} align-top`}>
-          <div class="break-all font-medium text-base-content sm:break-normal">{row.k.comment || 'ohne Namen'}</div>
+          <div class="break-all font-medium text-base-content sm:break-normal">{row.k.comment || t('ovx.ssh.unnamed')}</div>
           <div class={META}>
             <Show when={row.own} fallback={<span class="md:hidden">{typeLabel(row.k)} · </span>}>
-              eigenes Schlüsselpaar ({row.k.file.replace(/\.pub$/, '')}), für Verbindungen nach außen
+              {t('ovx.ssh.ownKeyPair', { file: row.k.file.replace(/\.pub$/, '') })}
             </Show>
-            <Show when={row.k.system}>von Proxmox, bleibt bestehen</Show>
-            <Show when={!row.own && !row.k.system && shared() > 0}>auch an {shared()} weiteren {shared() === 1 ? 'Stelle' : 'Stellen'}</Show>
+            <Show when={row.k.system}>{t('ovx.ssh.fromProxmox')}</Show>
+            <Show when={!row.own && !row.k.system && shared() > 0}>
+              {shared() === 1 ? t('ovx.ssh.sharedSg', { count: 1 }) : t('ovx.ssh.sharedPl', { count: shared() })}
+            </Show>
             <Show when={!row.own && !row.k.system && shared() === 0}>
-              <span class="md:hidden">nur hier</span>
+              <span class="md:hidden">{t('ovx.ssh.onlyHere')}</span>
             </Show>
             <Show when={row.k.weak}>
-              <span class="text-amber-400"> · schwacher Schlüssel</span>
+              <span class="text-amber-400"> · {t('ovx.ssh.weakKey')}</span>
             </Show>
             <Show when={row.k.options}>
-              <span title={row.k.options}> · mit Einschränkungen</span>
+              <span title={row.k.options}> · {t('ovx.ssh.restricted')}</span>
             </Show>
             <Show when={row.k.file === 'authorized_keys2'}> · in authorized_keys2</Show>
           </div>
@@ -461,7 +466,7 @@ export const SshSection: Component<{ onData?: (summary: SshSummary) => void }> =
         </td>
         <td class={`${TD} w-px text-right align-top`}>
           <MoreButton
-            label={`Aktionen für ${row.k.comment || 'Schlüssel'}`}
+            label={t('ovx.ssh.actionsFor', { name: row.k.comment || t('ovx.ssh.keyWord') })}
             open={menuAt() !== null && JSON.stringify(menuFor()) === JSON.stringify(at())}
             onOpen={(button) => openMenu(at(), button, 4)}
           />
@@ -474,15 +479,15 @@ export const SshSection: Component<{ onData?: (summary: SshSummary) => void }> =
     <div class="space-y-4">
       <NoticeBar notice={notice()} onClose={() => setNotice(null)} />
       <SectionCard
-        title="SSH-Schlüssel"
+        title={t('ovx.ssh.title')}
         summary={summary()}
         actions={
           <>
             <Button variant="secondary" size="sm" disabled={busy() || !state()?.helper} onClick={() => void refresh()}>
-              {busy() ? 'Liest …' : 'Neu auslesen'}
+              {busy() ? t('ovx.ssh.rescanning') : t('ovx.ssh.rescan')}
             </Button>
             <Button variant="primary" size="sm" disabled={!state()?.helper || allPlaces().length === 0} onClick={() => openAdd(null, [])}>
-              Schlüssel hinterlegen
+              {t('ovx.ssh.addKey')}
             </Button>
           </>
         }
@@ -494,12 +499,12 @@ export const SshSection: Component<{ onData?: (summary: SshSummary) => void }> =
           <table class={TABLE}>
             <thead class={THEAD}>
               <tr class="border-b border-border">
-                <th class={TH}>Benutzer</th>
-                <th class={TH}>Schlüssel</th>
-                <th class={`${TH} hidden md:table-cell`}>Art</th>
-                <th class={`${TH} hidden lg:table-cell`}>Fingerabdruck</th>
+                <th class={TH}>{t('ovx.ssh.colUser')}</th>
+                <th class={TH}>{t('ovx.ssh.colKey')}</th>
+                <th class={`${TH} hidden md:table-cell`}>{t('ovx.ssh.colType')}</th>
+                <th class={`${TH} hidden lg:table-cell`}>{t('ovx.ssh.fingerprint')}</th>
                 <th class={TH}>
-                  <span class="sr-only">Aktionen</span>
+                  <span class="sr-only">{t('ovx.ssh.actions')}</span>
                 </th>
               </tr>
             </thead>
@@ -509,7 +514,7 @@ export const SshSection: Component<{ onData?: (summary: SshSummary) => void }> =
                 <tbody>
                   <tr>
                     <td colSpan={5} class="px-5 py-10 text-center text-muted">
-                      {state() ? 'Noch nichts ausgelesen.' : 'Wird geladen …'}
+                      {state() ? t('ovx.ssh.nothingRead') : t('ovx.ssh.loading')}
                     </td>
                   </tr>
                 </tbody>
@@ -525,7 +530,7 @@ export const SshSection: Component<{ onData?: (summary: SshSummary) => void }> =
                         <span class={META}>
                           {machineKind(m)}
                           <Show when={m.ip}> · {m.ip}</Show>
-                          <Show when={m.kind === 'host' && !m.writable}> · im Panel nur lesbar</Show>
+                          <Show when={m.kind === 'host' && !m.writable}> · {t('ovx.ssh.panelReadOnly')}</Show>
                         </span>
                       </div>
                       <div class="mt-1 text-[13px] md:hidden">
@@ -544,7 +549,7 @@ export const SshSection: Component<{ onData?: (summary: SshSummary) => void }> =
                     <td class="w-px py-2 pl-2.5 pr-5 text-right">
                       <Show when={m.state === 'running'}>
                         <MoreButton
-                          label={`Aktionen für ${m.name}`}
+                          label={t('ovx.ssh.actionsFor', { name: m.name })}
                           open={menuAt() !== null && JSON.stringify(menuFor()) === JSON.stringify({ kind: 'machine', target: m.target })}
                           onOpen={(button) => openMenu({ kind: 'machine', target: m.target }, button, 3)}
                         />
@@ -559,10 +564,10 @@ export const SshSection: Component<{ onData?: (summary: SshSummary) => void }> =
                           <tr>
                             <td class={`${TD} whitespace-nowrap font-medium text-base-content`}>{user.name}</td>
                             <td class={`${TD} text-muted`}>
-                              {user.readable ? 'kein Schlüssel hinterlegt' : 'nicht auslesbar'}
+                              {user.readable ? t('ovx.ssh.noKey') : t('ovx.ssh.unreadable')}
                               <Show when={user.name === 'root' && m.sshd?.permitrootlogin === 'no'}>
                                 {' '}
-                                · Anmeldung als root ist abgeschaltet
+                                · {t('ovx.ssh.rootLoginOff')}
                               </Show>
                             </td>
                             <td class={`${TD} hidden md:table-cell`} />
@@ -583,23 +588,23 @@ export const SshSection: Component<{ onData?: (summary: SshSummary) => void }> =
         </div>
       </SectionCard>
 
-      <ActionMenu position={menuAt()} items={menuItems()} onClose={() => setMenuAt(null)} label="Aktionen" />
+      <ActionMenu position={menuAt()} items={menuItems()} onClose={() => setMenuAt(null)} label={t('ovx.ssh.actions')} />
 
       <Show when={dialog()?.type === 'add'}>
-        <Modal title={addDialogKey() ? 'Schlüssel verteilen' : 'Schlüssel hinterlegen'} onClose={() => setDialog(null)} wide>
+        <Modal title={addDialogKey() ? t('ovx.ssh.distributeTitle') : t('ovx.ssh.addKey')} onClose={() => setDialog(null)} wide>
           <div class="space-y-4">
             <Show
               when={addDialogKey()}
               fallback={
                 <Field
-                  label="Öffentlicher Schlüssel"
-                  hint="Der Inhalt der .pub-Datei, eine Zeile. Den privaten Schlüssel gibst du nie aus der Hand."
+                  label={t('ovx.ssh.publicKey')}
+                  hint={t('ovx.ssh.publicKeyHint')}
                 >
                   <textarea
                     class={`${INPUT} cb-mono min-h-24 break-all`}
                     value={keyText()}
                     onInput={(e) => onKeyInput(e.currentTarget.value)}
-                    placeholder="ssh-ed25519 AAAAC3… name@gerät"
+                    placeholder={t('ovx.ssh.keyPlaceholder')}
                     spellcheck={false}
                     autocomplete="off"
                   />
@@ -608,18 +613,18 @@ export const SshSection: Component<{ onData?: (summary: SshSummary) => void }> =
             >
               {(fixed) => (
                 <p class="text-sm text-base-content">
-                  <span class="font-medium">{fixed().comment || 'ohne Namen'}</span>
+                  <span class="font-medium">{fixed().comment || t('ovx.ssh.unnamed')}</span>
                   <span class="text-muted"> · {typeLabel(fixed())}</span>
                 </p>
               )}
             </Show>
             <Show when={addPrint()}>
               <p class={`${META} break-all`}>
-                Fingerabdruck <span class="cb-mono">{addPrint()}</span>
+                {t('ovx.ssh.fingerprint')} <span class="cb-mono">{addPrint()}</span>
               </p>
             </Show>
             <fieldset>
-              <legend class="mb-2 text-xs font-medium text-muted">Darf sich anmelden als</legend>
+              <legend class="mb-2 text-xs font-medium text-muted">{t('ovx.ssh.mayLoginAs')}</legend>
               <div class="grid gap-x-6 gap-y-2 sm:grid-cols-2">
                 <For each={allPlaces()}>
                   {(place) => (
@@ -634,10 +639,10 @@ export const SshSection: Component<{ onData?: (summary: SshSummary) => void }> =
                       <span>
                         {title(place)}
                         <Show when={hasKey(place)}>
-                          <span class="block text-xs text-muted">schon hinterlegt</span>
+                          <span class="block text-xs text-muted">{t('ovx.ssh.alreadyStored')}</span>
                         </Show>
                         <Show when={!place.writable}>
-                          <span class="block text-xs text-muted">Host ist im Panel nur lesbar</span>
+                          <span class="block text-xs text-muted">{t('ovx.ssh.hostReadOnly')}</span>
                         </Show>
                       </span>
                     </label>
@@ -651,10 +656,10 @@ export const SshSection: Component<{ onData?: (summary: SshSummary) => void }> =
           </Show>
           <div class="mt-5 flex justify-end gap-2">
             <Button variant="ghost" size="sm" onClick={() => setDialog(null)}>
-              Abbrechen
+              {t('ovx.ssh.cancel')}
             </Button>
             <Button variant="primary" size="sm" disabled={busy() || addTargets().length === 0 || !KEY_RE.test(addLine())} onClick={() => void add()}>
-              {busy() ? 'Wird hinterlegt …' : 'Hinterlegen'}
+              {busy() ? t('ovx.ssh.adding') : t('ovx.ssh.add')}
             </Button>
           </div>
         </Modal>
@@ -662,23 +667,23 @@ export const SshSection: Component<{ onData?: (summary: SshSummary) => void }> =
 
       <Show when={dialog()?.type === 'remove' ? (dialog() as Extract<Dialog, { type: 'remove' }>) : null}>
         {(d) => (
-          <Modal title="Schlüssel entfernen" onClose={() => setDialog(null)}>
+          <Modal title={t('ovx.ssh.removeTitle')} onClose={() => setDialog(null)}>
             <p class="text-sm text-base-content">
-              <span class="font-medium">{d().key.comment || 'Schlüssel ohne Namen'}</span> kann sich danach nicht mehr anmelden als:
+              <span class="font-medium">{d().key.comment || t('ovx.ssh.unnamedKey')}</span> {t('ovx.ssh.removeText')}
             </p>
             <ul class="mt-2 space-y-1 text-sm text-base-content">
               <For each={d().places}>{(place) => <li>{title(place)}</li>}</For>
             </ul>
-            <p class={`${META} mt-3`}>Bestehende Sitzungen laufen weiter. Der bisherige Stand bleibt in der Maschine als authorized_keys.cerberus-vorher liegen.</p>
+            <p class={`${META} mt-3`}>{t('ovx.ssh.removeNote')}</p>
             <Show when={formError()}>
               <p class="mt-3 text-sm text-red-400">{formError()}</p>
             </Show>
             <div class="mt-5 flex justify-end gap-2">
               <Button variant="ghost" size="sm" onClick={() => setDialog(null)}>
-                Abbrechen
+                {t('ovx.ssh.cancel')}
               </Button>
               <Button variant="danger" size="sm" disabled={busy()} onClick={() => void remove(d().key, d().places)}>
-                {busy() ? 'Wird entfernt …' : 'Entfernen'}
+                {busy() ? t('ovx.ssh.removing') : t('ovx.ssh.remove')}
               </Button>
             </div>
           </Modal>
@@ -687,12 +692,11 @@ export const SshSection: Component<{ onData?: (summary: SshSummary) => void }> =
 
       <Show when={dialog()?.type === 'keygen' ? (dialog() as Extract<Dialog, { type: 'keygen' }>) : null}>
         {(d) => (
-          <Modal title={`Schlüsselpaar in ${machine(d().target)?.name ?? ''} erzeugen`} onClose={() => setDialog(null)}>
+          <Modal title={t('ovx.ssh.keygenTitle', { name: machine(d().target)?.name ?? '' })} onClose={() => setDialog(null)}>
             <p class="mb-4 text-sm text-muted">
-              Für Verbindungen, die diese Maschine selbst aufbaut, etwa zu GitLab oder zu einem anderen Server. Der private
-              Teil bleibt in der Maschine; den öffentlichen kopierst du danach aus der Liste.
+              {t('ovx.ssh.keygenText')}
             </p>
-            <Field label="Benutzer">
+            <Field label={t('ovx.ssh.colUser')}>
               <select class={INPUT} value={keygenUser()} onChange={(e) => setKeygenUser(e.currentTarget.value)}>
                 <For each={keygenUsers(d().target)}>{(u) => <option value={u.name}>{u.name}</option>}</For>
               </select>
@@ -702,10 +706,10 @@ export const SshSection: Component<{ onData?: (summary: SshSummary) => void }> =
             </Show>
             <div class="mt-5 flex justify-end gap-2">
               <Button variant="ghost" size="sm" onClick={() => setDialog(null)}>
-                Abbrechen
+                {t('ovx.ssh.cancel')}
               </Button>
               <Button variant="primary" size="sm" disabled={busy() || !keygenUser()} onClick={() => void keygen(d().target)}>
-                {busy() ? 'Wird erzeugt …' : 'Erzeugen'}
+                {busy() ? t('ovx.ssh.generating') : t('ovx.ssh.generate')}
               </Button>
             </div>
           </Modal>
@@ -714,18 +718,18 @@ export const SshSection: Component<{ onData?: (summary: SshSummary) => void }> =
 
       <Show when={dialog()?.type === 'info' ? machine((dialog() as Extract<Dialog, { type: 'info' }>).target) : null}>
         {(m) => (
-          <Modal title={`Verbindung zu ${m().name}`} onClose={() => setDialog(null)} wide>
+          <Modal title={t('ovx.ssh.infoTitle', { name: m().name })} onClose={() => setDialog(null)} wide>
             <dl class="grid grid-cols-[auto_1fr] gap-x-5 gap-y-2 text-sm">
               <Show when={m().ip}>
-                <dt class="text-muted">Befehl</dt>
+                <dt class="text-muted">{t('ovx.ssh.command')}</dt>
                 <dd class="space-y-1">
-                  <For each={(m().users ?? []).filter((u) => u.keys.length > 0)} fallback={<span class="text-muted">noch kein Schlüssel hinterlegt</span>}>
+                  <For each={(m().users ?? []).filter((u) => u.keys.length > 0)} fallback={<span class="text-muted">{t('ovx.ssh.noKeyYet')}</span>}>
                     {(u) => (
                       <button
                         type="button"
                         class="cb-mono block text-left text-base-content underline-offset-4 hover:underline"
-                        title="Kopieren"
-                        onClick={() => void copy(`ssh ${u.name}@${m().ip}${m().sshd?.port && m().sshd?.port !== '22' ? ` -p ${m().sshd?.port}` : ''}`, 'Befehl')}
+                        title={t('ovx.ssh.copy')}
+                        onClick={() => void copy(`ssh ${u.name}@${m().ip}${m().sshd?.port && m().sshd?.port !== '22' ? ` -p ${m().sshd?.port}` : ''}`, t('ovx.ssh.command'))}
                       >
                         ssh {u.name}@{m().ip}
                         {m().sshd?.port && m().sshd?.port !== '22' ? ` -p ${m().sshd?.port}` : ''}
@@ -734,14 +738,18 @@ export const SshSection: Component<{ onData?: (summary: SshSummary) => void }> =
                   </For>
                 </dd>
               </Show>
-              <dt class="text-muted">Anmeldung</dt>
+              <dt class="text-muted">{t('ovx.ssh.login')}</dt>
               <dd class="text-base-content">
-                Passwort {m().sshd?.passwordauthentication === 'yes' ? 'erlaubt' : 'abgeschaltet'} · root{' '}
-                {m().sshd?.permitrootlogin === 'no' ? 'gesperrt' : m().sshd?.permitrootlogin === 'yes' ? 'erlaubt' : 'nur mit Schlüssel'}
+                {t('ovx.ssh.loginPassword', { state: m().sshd?.passwordauthentication === 'yes' ? t('ovx.ssh.allowed') : t('ovx.ssh.disabled') })} · root{' '}
+                {m().sshd?.permitrootlogin === 'no'
+                  ? t('ovx.ssh.blocked')
+                  : m().sshd?.permitrootlogin === 'yes'
+                    ? t('ovx.ssh.allowed')
+                    : t('ovx.ssh.accessKeyOnly')}
               </dd>
-              <dt class="text-muted">Fingerabdruck</dt>
+              <dt class="text-muted">{t('ovx.ssh.fingerprint')}</dt>
               <dd class="space-y-1">
-                <For each={m().hostKeys ?? []} fallback={<span class="text-muted">kein SSH-Dienst gefunden</span>}>
+                <For each={m().hostKeys ?? []} fallback={<span class="text-muted">{t('ovx.ssh.noSshdFound')}</span>}>
                   {(k) => (
                     <div class="break-all text-base-content">
                       <span class="text-muted">{typeLabel(k)} </span>
@@ -752,12 +760,11 @@ export const SshSection: Component<{ onData?: (summary: SshSummary) => void }> =
               </dd>
             </dl>
             <p class={`${META} mt-4`}>
-              Beim ersten Verbinden zeigt dein Rechner einen dieser Fingerabdrücke. Stimmt er überein, sprichst du wirklich mit
-              dieser Maschine.
+              {t('ovx.ssh.fingerprintNote')}
             </p>
             <div class="mt-5 flex justify-end">
               <Button variant="ghost" size="sm" onClick={() => setDialog(null)}>
-                Schließen
+                {t('ovx.ssh.close')}
               </Button>
             </div>
           </Modal>

@@ -2,6 +2,7 @@ import EllipsisIcon from 'lucide-solid/icons/ellipsis';
 import { Index, Show, createEffect, onCleanup, type Component, type JSX } from 'solid-js';
 import { Portal } from 'solid-js/web';
 
+import { t } from '@/i18n';
 import { apiFetch } from '@/utils/apiClient';
 
 /* Shared pieces of the Cerberus "Verwalten" pages (Proxmox and Docker). */
@@ -26,7 +27,7 @@ export async function call<T = Record<string, unknown>>(path: string, body?: unk
     /* empty or non-JSON body */
   }
   if (!response.ok) {
-    throw new Error(typeof data.error === 'string' ? data.error : `Fehler ${response.status}`);
+    throw new Error(typeof data.error === 'string' ? data.error : t('ov.ui.errorStatus', { status: response.status }));
   }
   return data as T;
 }
@@ -63,7 +64,7 @@ export const Modal: Component<{ title: string; onClose: () => void; children: JS
           type="button"
           class="rounded-md px-2 py-1 text-sm text-muted hover:bg-surface-hover hover:text-base-content"
           onClick={props.onClose}
-          aria-label={'Schließen'}
+          aria-label={t('ov.ui.close')}
         >
           ✕
         </button>
@@ -102,7 +103,7 @@ export const NoticeBar: Component<{ notice: Notice; onClose: () => void }> = (pr
         <span>{n().text}</span>
         <Show when={n().kind !== 'busy'}>
           <button type="button" class="text-xs opacity-70 hover:opacity-100" onClick={props.onClose}>
-            {'schließen'}
+            {t('ov.ui.dismiss')}
           </button>
         </Show>
       </div>

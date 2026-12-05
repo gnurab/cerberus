@@ -1,6 +1,7 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount, type Component } from 'solid-js';
 
 import { Button } from '@/components/shared/Button';
+import { t } from '@/i18n';
 
 import { agoText, sizeText } from './ExtrasSections';
 import { FROM_SM, Field, INPUT, META, Modal, SectionCard, StatusDot, TABLE, TD, TH, THEAD, TROW, call, errorText, type Tone } from './manageUi';
@@ -66,21 +67,21 @@ const versionText = (v: string) =>
 const stepText = (step?: string, done?: number, total?: number) => {
   switch (step) {
     case 'setup':
-      return 'Verbindung wird geprüft';
+      return t('ovx.gitlab.stepSetup');
     case 'dump':
-      return `Abbild wird erstellt und verschlüsselt${done ? ` · ${sizeText(done)}` : ''}`;
+      return `${t('ovx.gitlab.stepDump')}${done ? ` · ${sizeText(done)}` : ''}`;
     case 'upload':
-      return `wird hochgeladen · ${sizeText(done)} von ${sizeText(total)}`;
+      return t('ovx.gitlab.stepUpload', { done: sizeText(done), total: sizeText(total) });
     case 'prune':
-      return 'alte Sicherungen werden aufgeräumt';
+      return t('ovx.gitlab.stepPrune');
     case 'config':
-      return 'Konfiguration wird übertragen';
+      return t('ovx.gitlab.stepConfig');
     case 'fetch':
-      return `wird von GitLab geholt${total ? ` · ${sizeText(done)} von ${sizeText(total)}` : ''}`;
+      return `${t('ovx.gitlab.stepFetch')}${total ? ` · ${t('ovx.gitlab.progress', { done: sizeText(done), total: sizeText(total) })}` : ''}`;
     case 'decrypt':
-      return 'wird entschlüsselt';
+      return t('ovx.gitlab.stepDecrypt');
     default:
-      return 'läuft';
+      return t('ovx.gitlab.stepRunning');
   }
 };
 
@@ -150,19 +151,19 @@ export const GitLabSection: Component<{ guests: GuestRef[]; node?: string; onDat
       ...guests.map((g) => ({
         target: `${g.type}/${g.vmid}`,
         title: g.name || String(g.vmid),
-        detail: `${g.type === 'lxc' ? 'Container' : 'VM'} ${g.vmid} · vollständiges Abbild`,
+        detail: t('ovx.gitlab.detailGuest', { kind: g.type === 'lxc' ? 'Container' : 'VM', vmid: g.vmid }),
         item: item(`${g.type}/${g.vmid}`),
       })),
       {
         target: 'host',
         title: `Server${props.node ? ` ${props.node}` : ''}`,
-        detail: '/etc, /root, Skripte, Webseiten, Panel-Quellcode',
+        detail: t('ovx.gitlab.detailHost'),
         item: item('host'),
       },
       {
         target: 'config',
-        title: 'Konfiguration',
-        detail: 'lesbare Kopien im Git-Repository, ohne Passwörter',
+        title: t('ovx.gitlab.config'),
+        detail: t('ovx.gitlab.detailConfig'),
         item: item('config'),
       },
     ];
@@ -199,7 +200,7 @@ export const GitLabSection: Component<{ guests: GuestRef[]; node?: string; onDat
       await call('gitlab/backup', { targets });
       const now = Date.now();
       const marks: Record<string, number> = { ...asked() };
-      for (const t of targets[0] === 'all' ? rows().map((r) => r.target) : targets) marks[t] = now;
+      for (const target of targets[0] === 'all' ? rows().map((r) => r.target) : targets) marks[target] = now;
       setAsked(marks);
       setTimeout(() => void load(), 1500);
     } catch (err) {
@@ -220,8 +221,8 @@ export const GitLabSection: Component<{ guests: GuestRef[]; node?: string; onDat
       setDialog(null);
       setMessage(
         result.queued
-          ? `Verbunden als @${result.username}. Die erste Sicherung läuft jetzt – je nach Leitung dauert sie eine Weile.`
-          : `Verbunden als @${result.username}.`,
+          ? t('ovx.gitlab.connectedFirstBackup', { username: result.username })
+          : t('ovx.gitlab.connectedAs', { username: result.username }),
       );
       await load();
     } catch (err) {
@@ -254,7 +255,7 @@ export const GitLabSection: Component<{ guests: GuestRef[]; node?: string; onDat
     try {
       await call('gitlab/disconnect', {});
       setDialog(null);
-      setMessage('GitLab ist getrennt. Was schon auf GitLab liegt, bleibt dort.');
+      setMessage(t('ovx.gitlab.disconnected'));
       await load();
     } catch (err) {
       setError(errorText(err));
@@ -273,7 +274,7 @@ export const GitLabSection: Component<{ guests: GuestRef[]; node?: string; onDat
       await call('gitlab/fetch', { target: row.target, version });
       setFetchOf(null);
       setMessage(
-        `Die Sicherung von ${row.title} wird geholt und entschlüsselt. Danach steht sie beim Gast unter „Sicherungen“ zum Zurückspielen bereit.`,
+        t('ovx.gitlab.fetchStarted', { name: row.title }),
       );
       setTimeout(() => void load(), 1500);
     } catch (err) {
@@ -321,12 +322,12 @@ export const GitLabSection: Component<{ guests: GuestRef[]; node?: string; onDat
       >
         <StatusDot tone={tone()}>
           {item().state === 'failed'
-            ? 'fehlgeschlagen'
+            ? t('ovx.gitlab.stateFailed')
             : item().state === 'queued' || item().state === 'running'
-              ? 'wartet'
+              ? t('ovx.gitlab.stateWaiting')
               : item().last?.time
-                ? 'gesichert'
-                : 'noch nie gesichert'}
+                ? t('ovx.gitlab.stateSaved')
+                : t('ovx.gitlab.stateNever')}
         </StatusDot>
         <Show when={item().state === 'failed' && item().error}>
           <div class="mt-0.5 max-w-[26rem] text-[13px] text-red-400">{item().error}</div>
@@ -342,8 +343,8 @@ export const GitLabSection: Component<{ guests: GuestRef[]; node?: string; onDat
         summary={
           state()
             ? state()?.connected
-              ? `verbunden als @${state()?.username}${project() ? ` · ${project()?.path}` : ''} · ${saved()} von ${rows().length} gesichert${stored() ? ` · ${sizeText(stored())} auf GitLab` : ''}`
-              : 'nicht verbunden'
+              ? `${t('ovx.gitlab.summaryConnected', { username: state()?.username ?? '' })}${project() ? ` · ${project()?.path}` : ''} · ${t('ovx.gitlab.summarySaved', { saved: saved(), total: rows().length })}${stored() ? ` · ${t('ovx.gitlab.summaryStored', { size: sizeText(stored()) })}` : ''}`
+              : t('ovx.gitlab.notConnected')
             : loadError() || undefined
         }
         actions={
@@ -352,13 +353,13 @@ export const GitLabSection: Component<{ guests: GuestRef[]; node?: string; onDat
             fallback={
               <Show when={state()}>
                 <Button variant="primary" size="sm" onClick={openConnect}>
-                  GitLab verbinden
+                  {t('ovx.gitlab.connect')}
                 </Button>
               </Show>
             }
           >
             <Button variant="primary" size="sm" disabled={working()} onClick={() => void backup(['all'])}>
-              {working() ? 'Sicherung läuft …' : 'Alles jetzt sichern'}
+              {working() ? t('ovx.gitlab.backupRunning') : t('ovx.gitlab.backupAll')}
             </Button>
             <Show when={project()?.webUrl}>
               <a
@@ -367,7 +368,7 @@ export const GitLabSection: Component<{ guests: GuestRef[]; node?: string; onDat
                 rel="noopener noreferrer"
                 class="inline-flex min-h-11 items-center rounded-md border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-base-content shadow-xs transition-colors hover:bg-surface-hover sm:min-h-0"
               >
-                Auf GitLab öffnen
+                {t('ovx.gitlab.openOnGitlab')}
               </a>
             </Show>
             <Button
@@ -380,7 +381,7 @@ export const GitLabSection: Component<{ guests: GuestRef[]; node?: string; onDat
                 setDialog('settings');
               }}
             >
-              Einstellungen
+              {t('ovx.gitlab.settings')}
             </Button>
           </Show>
         }
@@ -389,7 +390,7 @@ export const GitLabSection: Component<{ guests: GuestRef[]; node?: string; onDat
           <p class="flex items-start justify-between gap-3 border-b border-border px-5 py-2.5 text-sm text-amber-300">
             <span>{message()}</span>
             <button type="button" class="shrink-0 text-xs opacity-70 hover:opacity-100" onClick={() => setMessage('')}>
-              schließen
+              {t('ovx.gitlab.close')}
             </button>
           </p>
         </Show>
@@ -397,18 +398,17 @@ export const GitLabSection: Component<{ guests: GuestRef[]; node?: string; onDat
         <Show when={state() && !state()?.connected}>
           <div class="px-5 py-6 text-sm text-muted">
             <p class="max-w-2xl text-base-content">
-              Noch kein GitLab-Konto hinterlegt. Nach dem Verbinden werden alle Container und VMs, der Server selbst und
-              die Konfiguration in einem privaten Projekt <span class="font-mono text-xs">cerberus-backups</span> in
-              deinem Konto abgelegt.
+              {t('ovx.gitlab.intro1')} <span class="font-mono text-xs">cerberus-backups</span>{' '}
+              {t('ovx.gitlab.intro2')}
             </p>
             <ul class="mt-3 max-w-2xl list-disc space-y-1 pl-5">
-              <li>Abbilder werden vor dem Hochladen auf diesem Server verschlüsselt (AES-256).</li>
-              <li>Die Konfiguration landet lesbar und versioniert im Git-Repository – ohne Passwörter und Schlüssel.</li>
-              <li>Jede Sicherung lässt sich von hier wieder holen und beim Gast zurückspielen.</li>
+              <li>{t('ovx.gitlab.introEncrypted')}</li>
+              <li>{t('ovx.gitlab.introConfig')}</li>
+              <li>{t('ovx.gitlab.introRestore')}</li>
             </ul>
             <Show when={state()?.helper === undefined}>
               <p class="mt-3 text-amber-300">
-                Der Sicherungsdienst (cerberus-gitlab) fehlt auf dem Server – Verbinden geht, Sichern noch nicht.
+                {t('ovx.gitlab.helperMissing')}
               </p>
             </Show>
           </div>
@@ -418,20 +418,22 @@ export const GitLabSection: Component<{ guests: GuestRef[]; node?: string; onDat
           <Show when={(expiresInDays() ?? 99) < 21}>
             <p class="border-b border-border px-5 py-2.5 text-sm text-amber-300">
               {(expiresInDays() ?? 0) < 0
-                ? 'Der GitLab-Token ist abgelaufen. Bitte unter „Einstellungen“ einen neuen hinterlegen.'
-                : `Der GitLab-Token läuft in ${expiresInDays()} Tagen ab. Rechtzeitig unter „Einstellungen“ einen neuen hinterlegen.`}
+                ? t('ovx.gitlab.tokenExpired')
+                : expiresInDays() === 1
+                  ? t('ovx.gitlab.tokenExpiresSg', { count: 1 })
+                  : t('ovx.gitlab.tokenExpiresPl', { count: expiresInDays() ?? 0 })}
             </p>
           </Show>
           <div class="overflow-x-auto">
             <table class={TABLE}>
               <thead class={THEAD}>
                 <tr class="border-b border-border">
-                  <th class={TH}>Was</th>
-                  <th class={`${TH} ${FROM_SM}`}>Stand</th>
-                  <th class={`${TH} hidden md:table-cell`}>Letzte Sicherung</th>
-                  <th class={`${TH} hidden lg:table-cell`}>Auf GitLab</th>
+                  <th class={TH}>{t('ovx.gitlab.colWhat')}</th>
+                  <th class={`${TH} ${FROM_SM}`}>{t('ovx.gitlab.colState')}</th>
+                  <th class={`${TH} hidden md:table-cell`}>{t('ovx.gitlab.colLastBackup')}</th>
+                  <th class={`${TH} hidden lg:table-cell`}>{t('ovx.gitlab.colOnGitlab')}</th>
                   <th class={TH}>
-                    <span class="sr-only">Aktionen</span>
+                    <span class="sr-only">{t('ovx.gitlab.actions')}</span>
                   </th>
                 </tr>
               </thead>
@@ -457,16 +459,20 @@ export const GitLabSection: Component<{ guests: GuestRef[]; node?: string; onDat
                           </Show>
                           <Show when={row.target === 'config' && row.item.last?.files}>
                             <span class="ml-2">
-                              · {row.item.last?.files} Dateien
-                              {row.item.last?.changed ? ` · ${row.item.last?.changed} geändert` : ' · unverändert'}
+                              · {t('ovx.gitlab.files', { count: row.item.last?.files ?? 0 })}
+                              {row.item.last?.changed
+                                ? ` · ${t('ovx.gitlab.filesChanged', { count: row.item.last?.changed })}`
+                                : ` · ${t('ovx.gitlab.filesUnchanged')}`}
                             </span>
                           </Show>
                         </Show>
                       </td>
                       <td class={`${TD} hidden whitespace-nowrap text-muted lg:table-cell`}>
-                        <Show when={row.target !== 'config'} fallback={row.item.last?.time ? 'Git-Verlauf' : '–'}>
+                        <Show when={row.target !== 'config'} fallback={row.item.last?.time ? t('ovx.gitlab.gitHistory') : '–'}>
                           {(row.item.versions ?? []).length
-                            ? `${row.item.versions?.length} ${row.item.versions?.length === 1 ? 'Version' : 'Versionen'}`
+                            ? row.item.versions?.length === 1
+                              ? t('ovx.gitlab.versionsSg', { count: 1 })
+                              : t('ovx.gitlab.versionsPl', { count: row.item.versions?.length ?? 0 })
                             : '–'}
                         </Show>
                       </td>
@@ -482,11 +488,11 @@ export const GitLabSection: Component<{ guests: GuestRef[]; node?: string; onDat
                                 setFetchOf(row);
                               }}
                             >
-                              Holen
+                              {t('ovx.gitlab.fetch')}
                             </Button>
                           </Show>
                           <Button variant="secondary" size="sm" disabled={working()} onClick={() => void backup([row.target])}>
-                            Sichern
+                            {t('ovx.gitlab.backup')}
                           </Button>
                         </div>
                       </td>
@@ -501,25 +507,25 @@ export const GitLabSection: Component<{ guests: GuestRef[]; node?: string; onDat
             <span class="max-w-3xl">
               <Show
                 when={status()?.keyPresent}
-                fallback="Der Schlüssel für die Verschlüsselung entsteht bei der ersten Sicherung."
+                fallback={t('ovx.gitlab.keyPending')}
               >
-                Ohne den Schlüssel sind die Abbilder nicht lesbar. Er liegt nur auf diesem Server – einmal per SSH mit{' '}
+                {t('ovx.gitlab.keyHint1')}{' '}
                 <span class="rounded-sm bg-surface-hover px-1 py-0.5 font-mono text-base-content">cerberus-gitlab key</span>{' '}
-                anzeigen und im Passwort-Manager ablegen.
+                {t('ovx.gitlab.keyHint2')}
               </Show>
               <Show when={failed() > 0}>
-                <span class="ml-2 text-red-400">{failed()} fehlgeschlagen.</span>
+                <span class="ml-2 text-red-400">{t('ovx.gitlab.failedCount', { count: failed() })}</span>
               </Show>
             </span>
             <button type="button" class="underline-offset-4 hover:text-base-content hover:underline" onClick={() => setShowLog(!showLog())}>
-              {showLog() ? 'Verlauf ausblenden' : 'Verlauf anzeigen'}
+              {showLog() ? t('ovx.gitlab.hideLog') : t('ovx.gitlab.showLog')}
             </button>
           </div>
           <Show when={showLog()}>
             <ul class="max-h-64 divide-y divide-border overflow-y-auto border-t border-border">
               <For
                 each={[...(status()?.log ?? [])].reverse()}
-                fallback={<li class="px-5 py-3 text-sm text-muted">Noch nichts gelaufen.</li>}
+                fallback={<li class="px-5 py-3 text-sm text-muted">{t('ovx.gitlab.logEmpty')}</li>}
               >
                 {(line) => (
                   <li class="flex items-start justify-between gap-4 px-5 py-2 text-[13px]">
@@ -536,27 +542,27 @@ export const GitLabSection: Component<{ guests: GuestRef[]; node?: string; onDat
       </SectionCard>
 
       <Show when={dialog() === 'connect'}>
-        <Modal title="GitLab verbinden" onClose={() => setDialog(null)}>
+        <Modal title={t('ovx.gitlab.connect')} onClose={() => setDialog(null)}>
           <ol class="list-decimal space-y-1 pl-5 text-sm text-base-content">
             <li>
-              In GitLab unter{' '}
+              {t('ovx.gitlab.step1a')}{' '}
               <a
                 href="https://gitlab.com/-/user_settings/personal_access_tokens"
                 target="_blank"
                 rel="noopener noreferrer"
                 class="text-blue-400 hover:underline"
               >
-                Einstellungen → Zugangstoken
+                {t('ovx.gitlab.step1Link')}
               </a>{' '}
-              einen neuen Token anlegen.
+              {t('ovx.gitlab.step1b')}
             </li>
             <li>
-              Als Berechtigung (Scope) nur <span class="font-mono text-xs">api</span> ankreuzen, ein Ablaufdatum wählen.
+              {t('ovx.gitlab.step2a')} <span class="font-mono text-xs">api</span> {t('ovx.gitlab.step2b')}
             </li>
-            <li>Den angezeigten Token hier einfügen.</li>
+            <li>{t('ovx.gitlab.step3')}</li>
           </ol>
           <div class="mt-4 space-y-3">
-            <Field label="Zugangstoken" hint="Wird nur auf diesem Server gespeichert und nie wieder angezeigt.">
+            <Field label={t('ovx.gitlab.token')} hint={t('ovx.gitlab.tokenHint')}>
               <input
                 class={`${INPUT} font-mono`}
                 type="password"
@@ -567,7 +573,7 @@ export const GitLabSection: Component<{ guests: GuestRef[]; node?: string; onDat
                 spellcheck={false}
               />
             </Field>
-            <Field label="GitLab-Adresse" hint="Nur ändern, wenn du eine eigene GitLab-Instanz betreibst.">
+            <Field label={t('ovx.gitlab.hostLabel')} hint={t('ovx.gitlab.hostHint')}>
               <input
                 class={INPUT}
                 value={host()}
@@ -579,9 +585,9 @@ export const GitLabSection: Component<{ guests: GuestRef[]; node?: string; onDat
             <label class="flex items-start gap-2 text-sm text-base-content">
               <input type="checkbox" class="mt-0.5" checked={backupNow()} onChange={(e) => setBackupNow(e.currentTarget.checked)} />
               <span>
-                Danach sofort alles sichern
+                {t('ovx.gitlab.backupAfter')}
                 <span class="block text-xs text-muted">
-                  Jeder laufende Container wird dabei für ein bis zwei Sekunden angehalten.
+                  {t('ovx.gitlab.backupAfterHint')}
                 </span>
               </span>
             </label>
@@ -591,32 +597,32 @@ export const GitLabSection: Component<{ guests: GuestRef[]; node?: string; onDat
           </Show>
           <div class="mt-5 flex justify-end gap-2">
             <Button variant="ghost" size="sm" onClick={() => setDialog(null)}>
-              Abbrechen
+              {t('ovx.gitlab.cancel')}
             </Button>
             <Button variant="primary" size="sm" disabled={busy() || token().trim().length < 20} onClick={() => void connect()}>
-              {busy() ? 'Wird geprüft …' : 'Verbinden'}
+              {busy() ? t('ovx.gitlab.checking') : t('ovx.gitlab.connectButton')}
             </Button>
           </div>
         </Modal>
       </Show>
 
       <Show when={dialog() === 'settings'}>
-        <Modal title="GitLab-Einstellungen" onClose={() => setDialog(null)}>
+        <Modal title={t('ovx.gitlab.settingsTitle')} onClose={() => setDialog(null)}>
           <dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
-            <dt class="text-muted">Konto</dt>
+            <dt class="text-muted">{t('ovx.gitlab.account')}</dt>
             <dd class="text-base-content">
               @{state()?.username}
               <Show when={state()?.name}> · {state()?.name}</Show>
             </dd>
-            <dt class="text-muted">Adresse</dt>
+            <dt class="text-muted">{t('ovx.gitlab.address')}</dt>
             <dd class="text-base-content">{state()?.host}</dd>
-            <dt class="text-muted">Token gültig bis</dt>
-            <dd class="text-base-content">{state()?.tokenExpires || 'unbekannt'}</dd>
+            <dt class="text-muted">{t('ovx.gitlab.tokenValidUntil')}</dt>
+            <dd class="text-base-content">{state()?.tokenExpires || t('ovx.gitlab.unknown')}</dd>
           </dl>
           <div class="mt-4">
             <Field
-              label="Wie viele Sicherungen je Gast aufbewahren"
-              hint="Ältere werden nach jeder erfolgreichen Sicherung auf GitLab gelöscht. Mehr Versionen brauchen mehr GitLab-Speicher."
+              label={t('ovx.gitlab.keepLabel')}
+              hint={t('ovx.gitlab.keepHint')}
             >
               <input
                 class={INPUT}
@@ -634,14 +640,14 @@ export const GitLabSection: Component<{ guests: GuestRef[]; node?: string; onDat
           <div class="mt-5 flex flex-wrap justify-between gap-2">
             <div class="flex gap-2">
               <Button variant="dangerOutline" size="sm" disabled={busy()} onClick={() => void disconnect()}>
-                {armed() ? 'Wirklich trennen?' : 'Konto trennen'}
+                {armed() ? t('ovx.gitlab.reallyDisconnect') : t('ovx.gitlab.disconnect')}
               </Button>
               <Button variant="secondary" size="sm" onClick={openConnect}>
-                Neuen Token hinterlegen
+                {t('ovx.gitlab.newToken')}
               </Button>
             </div>
             <Button variant="primary" size="sm" disabled={busy() || !(keep() >= 1 && keep() <= 20)} onClick={() => void saveSettings()}>
-              Speichern
+              {t('ovx.gitlab.save')}
             </Button>
           </div>
         </Modal>
@@ -649,11 +655,9 @@ export const GitLabSection: Component<{ guests: GuestRef[]; node?: string; onDat
 
       <Show when={fetchOf()}>
         {(row) => (
-          <Modal title={`Sicherung von ${row().title} holen`} onClose={() => setFetchOf(null)}>
+          <Modal title={t('ovx.gitlab.fetchTitle', { name: row().title })} onClose={() => setFetchOf(null)}>
             <p class="text-sm text-base-content">
-              Die gewählte Sicherung wird von GitLab geladen, entschlüsselt und in den Sicherungsordner dieses Servers
-              gelegt. Am Gast ändert sich dabei nichts – zurückspielen kannst du sie danach beim Gast unter
-              „Sicherungen“.
+              {t('ovx.gitlab.fetchText')}
             </p>
             <ul class="mt-3 divide-y divide-border rounded-lg border border-border">
               <For each={row().item.versions ?? []}>
@@ -666,7 +670,7 @@ export const GitLabSection: Component<{ guests: GuestRef[]; node?: string; onDat
                       </Show>
                     </span>
                     <Button variant="secondary" size="sm" disabled={busy()} onClick={() => void doFetch(v.version)}>
-                      Holen
+                      {t('ovx.gitlab.fetch')}
                     </Button>
                   </li>
                 )}

@@ -10,6 +10,7 @@ import { ServerSection } from '@/components/cerberus/ServerSection';
 import { SshSection, type SshSummary } from '@/components/cerberus/SshSection';
 import { call, gib } from '@/components/cerberus/manageUi';
 import { Button } from '@/components/shared/Button';
+import { t } from '@/i18n';
 import { apiFetch } from '@/utils/apiClient';
 
 /*
@@ -39,9 +40,9 @@ const uptimeText = (seconds?: number) => {
   if (!seconds) return '';
   const days = Math.floor(seconds / 86400);
   const hours = Math.floor((seconds % 86400) / 3600);
-  if (days > 0) return `seit ${days} ${days === 1 ? 'Tag' : 'Tagen'} ${hours} Std. online`;
+  if (days > 0) return t(days === 1 ? 'ov.uptimeDaySg' : 'ov.uptimeDayPl', { days, hours });
   const minutes = Math.floor((seconds % 3600) / 60);
-  return `seit ${hours} Std. ${minutes} Min. online`;
+  return t('ov.uptimeHours', { hours, minutes });
 };
 
 /** One figure of the hero: counts up once when its value first arrives, then follows it. */
@@ -71,9 +72,9 @@ const Stat: Component<{
         counted = true;
         const start = performance.now();
         const tick = (now: number) => {
-          const t = Math.min(1, (now - start) / 1000);
-          setShown(Math.round(value * (1 - Math.pow(1 - t, 3))));
-          if (t < 1) frame = requestAnimationFrame(tick);
+          const progress = Math.min(1, (now - start) / 1000);
+          setShown(Math.round(value * (1 - Math.pow(1 - progress, 3))));
+          if (progress < 1) frame = requestAnimationFrame(tick);
         };
         frame = requestAnimationFrame(tick);
       },
@@ -155,8 +156,10 @@ const Overview: Component = () => {
     }
   };
   let timer: ReturnType<typeof setInterval> | undefined;
+  createEffect(() => {
+    document.title = `${t('ov.title')} · Cerberus`;
+  });
   onMount(() => {
-    document.title = 'Übersicht · Cerberus';
     void loadAlerts();
     void loadExtras();
     timer = setInterval(() => {
@@ -204,37 +207,37 @@ const Overview: Component = () => {
   const ready = () => pve() !== null && extras() !== null;
   const headline = createMemo(() => {
     if (!ready()) return '';
-    if (criticalAlerts() === 1) return 'Eine kritische Warnung.';
-    if (criticalAlerts() > 1) return `${criticalAlerts()} kritische Warnungen.`;
-    if (sitesDown() === 1) return 'Eine Webseite antwortet nicht.';
-    if (sitesDown() > 1) return `${sitesDown()} Webseiten antworten nicht.`;
-    if ((backups()?.failed ?? 0) === 1) return 'Eine Sicherung ist fehlgeschlagen.';
-    if ((backups()?.failed ?? 0) > 1) return `${backups()?.failed} Sicherungen sind fehlgeschlagen.`;
-    if (guests().length > 0 && guestsRunning() < guests().length) return `${guestsRunning()} von ${guests().length} Gästen laufen.`;
-    return 'Alles läuft.';
+    if (criticalAlerts() === 1) return t('ov.headCriticalSg');
+    if (criticalAlerts() > 1) return t('ov.headCriticalPl', { count: criticalAlerts() });
+    if (sitesDown() === 1) return t('ov.headSiteDownSg');
+    if (sitesDown() > 1) return t('ov.headSiteDownPl', { count: sitesDown() });
+    if ((backups()?.failed ?? 0) === 1) return t('ov.headBackupFailedSg');
+    if ((backups()?.failed ?? 0) > 1) return t('ov.headBackupFailedPl', { count: backups()?.failed ?? 0 });
+    if (guests().length > 0 && guestsRunning() < guests().length) return t('ov.headGuestsRunning', { running: guestsRunning(), total: guests().length });
+    return t('ov.headAllGood');
   });
   const words = createMemo(() => headline().split(' ').filter(Boolean));
   const lead = createMemo(() => {
     if (!ready()) return '';
     const parts: string[] = [];
-    if (guests().length) parts.push(`${guestsRunning()} von ${guests().length} Gästen laufen`);
-    if (sites().length) parts.push(`${sites().length - sitesDown()} von ${sites().length} Webseiten antworten`);
-    const first = parts.length ? `${parts.join(', ')}.` : 'Noch keine Gäste angelegt.';
+    if (guests().length) parts.push(t('ov.leadGuests', { running: guestsRunning(), total: guests().length }));
+    if (sites().length) parts.push(t('ov.leadSites', { ok: sites().length - sitesDown(), total: sites().length }));
+    const first = parts.length ? `${parts.join(', ')}.` : t('ov.leadNoGuests');
     const b = backups();
     const second = !b
       ? ''
       : !b.connected
-        ? ' Eine Sicherung nach GitLab ist noch nicht eingerichtet.'
+        ? ` ${t('ov.leadNoGitlab')}`
         : b.lastTime
-          ? ` Letzte Sicherung ${agoText(b.lastTime).replace(/\.$/, '')}.`
-          : ' Noch nichts gesichert.';
+          ? ` ${t('ov.leadLastBackup', { ago: agoText(b.lastTime).replace(/\.$/, '') })}`
+          : ` ${t('ov.leadNothingSaved')}`;
     return first + second;
   });
 
   /* ---------------------------------------------------------------- the drawing */
 
   const sources = createMemo<DiagramNode[]>(() =>
-    sites().map((s) => ({ label: s.host, icon: 'ui:globe', sub: s.ok ? 'erreichbar' : 'keine Antwort' })),
+    sites().map((s) => ({ label: s.host, icon: 'ui:globe', sub: s.ok ? t('ov.siteReachable') : t('ov.siteNoAnswer') })),
   );
   const targets = createMemo<DiagramNode[]>(() =>
     guests()
@@ -243,31 +246,31 @@ const Overview: Component = () => {
       .map((g) => ({
         label: g.name || String(g.vmid),
         icon: g.type === 'lxc' ? 'ui:container' : 'ui:monitor',
-        sub: g.status === 'running' ? guestIps()[g.vmid] || 'läuft' : 'gestoppt',
+        sub: g.status === 'running' ? guestIps()[g.vmid] || t('ov.running') : t('ov.stopped'),
       })),
   );
   const diagramAlt = () =>
-    `Anfragen an ${sites().length} Webseiten kommen auf dem Server ${pve()?.node ?? ''} an und gehen an ${guests().length} Gäste.`;
+    t('ov.diagramAlt', { sites: sites().length, node: pve()?.node ?? '', guests: guests().length });
 
   /* ---------------------------------------------------------------- tabs */
 
   const tabs = createMemo<{ id: TabId; label: string; count?: string; alert?: boolean }[]>(() => [
-    { id: 'gaeste', label: 'Gäste', count: pve() ? `${guestsRunning()}/${guests().length}` : undefined },
+    { id: 'gaeste', label: t('ov.tabGuests'), count: pve() ? `${guestsRunning()}/${guests().length}` : undefined },
     { id: 'docker', label: 'Docker', count: docker() ? `${containersRunning()}/${containers().length}` : undefined },
     {
       id: 'webseiten',
-      label: 'Webseiten',
+      label: t('ov.tabSites'),
       count: extras() ? `${sites().length - sitesDown()}/${sites().length}` : undefined,
       alert: sitesDown() > 0,
     },
-    { id: 'datenbanken', label: 'Datenbanken', count: extras() ? String(dbs().length) : undefined },
+    { id: 'datenbanken', label: t('ov.tabDatabases'), count: extras() ? String(dbs().length) : undefined },
     {
       id: 'sicherung',
-      label: 'Sicherung',
+      label: t('ov.tabBackup'),
       count: backups()?.connected ? `${backups()?.saved}/${backups()?.total}` : undefined,
       alert: (backups()?.failed ?? 0) > 0,
     },
-    { id: 'zugang', label: 'SSH-Schlüssel', count: sshKeys() ? String(sshKeys()?.keys) : undefined, alert: (sshKeys()?.passwordLogins ?? 0) > 0 },
+    { id: 'zugang', label: t('ov.tabSshKeys'), count: sshKeys() ? String(sshKeys()?.keys) : undefined, alert: (sshKeys()?.passwordLogins ?? 0) > 0 },
     { id: 'server', label: 'Server' },
   ]);
 
@@ -334,7 +337,7 @@ const Overview: Component = () => {
         aria-labelledby="hero-h"
       >
         <div class="flex min-w-0 flex-col lg:col-span-5">
-          <Show when={ready()} fallback={<h1 id="hero-h" class="sr-only">Übersicht</h1>}>
+          <Show when={ready()} fallback={<h1 id="hero-h" class="sr-only">{t('ov.title')}</h1>}>
             <div class="cb-enter flex flex-1 flex-col">
               <p class="cb-label cb-up text-muted">
                 <span class="text-base-content">{pve()?.node}</span>
@@ -356,11 +359,11 @@ const Overview: Component = () => {
               </p>
               <div class="cb-up cb-i2 mt-8 flex flex-wrap items-center gap-x-7 gap-y-4">
                 <Button variant="primary" size="md" class="h-11 px-5 text-[15px]" onClick={() => toWork(true)}>
-                  Gäste verwalten
+                  {t('ov.manageGuests')}
                   <span class="cb-arrow" aria-hidden="true" />
                 </Button>
                 <A href="/alerts" class="cb-link text-[15px] font-medium text-base-content">
-                  Warnungen ansehen
+                  {t('ov.viewAlerts')}
                 </A>
               </div>
 
@@ -370,28 +373,28 @@ const Overview: Component = () => {
                   value={pve() ? Math.round(cpuPercent()) : null}
                   unit="%"
                   percent={cpuPercent()}
-                  detail={status()?.cpuinfo ? `${status()?.cpuinfo?.cpus} Kerne` : ' '}
+                  detail={status()?.cpuinfo ? t('ov.coresCount', { count: status()?.cpuinfo?.cpus ?? 0 }) : ' '}
                 />
                 <Stat
-                  label="Arbeitsspeicher"
+                  label={t('ov.memory')}
                   value={pve() ? Math.round(memPercent()) : null}
                   unit="%"
                   percent={memPercent()}
-                  detail={status()?.memory ? `${gib(status()?.memory?.used)} von ${gib(status()?.memory?.total)} GB` : ' '}
+                  detail={status()?.memory ? t('ov.usedOfGb', { used: gib(status()?.memory?.used), total: gib(status()?.memory?.total) }) : ' '}
                 />
                 <Stat
-                  label="Speicherplatz"
+                  label={t('ov.diskSpace')}
                   value={pve() ? Math.round(storage().percent) : null}
                   unit="%"
                   percent={storage().percent}
-                  detail={storage().total ? `${gib(storage().total - storage().used)} GB frei` : ' '}
+                  detail={storage().total ? t('ov.gbFree', { free: gib(storage().total - storage().used) }) : ' '}
                 />
                 <Stat
-                  label="Warnungen"
+                  label={t('ov.alerts')}
                   href="/alerts"
                   value={alerts() ? openAlerts().length : null}
                   tone={criticalAlerts() > 0 ? 'bad' : openAlerts().length > 0 ? 'warn' : undefined}
-                  detail={alerts() ? (openAlerts().length === 0 ? 'Alles ruhig' : criticalAlerts() > 0 ? `${criticalAlerts()} kritisch` : 'offen') : ' '}
+                  detail={alerts() ? (openAlerts().length === 0 ? t('ov.allQuiet') : criticalAlerts() > 0 ? t('ov.criticalCount', { count: criticalAlerts() }) : t('ov.open')) : ' '}
                 />
               </dl>
             </div>
@@ -412,14 +415,14 @@ const Overview: Component = () => {
       <section id="verwaltung" class="scroll-mt-28 pb-16" aria-labelledby="verwaltung-h">
         <div class="flex flex-wrap items-end justify-between gap-x-8 gap-y-5">
           <h2 id="verwaltung-h" class="cb-display cb-h2 text-base-content">
-            Verwaltung
+            {t('ov.management')}
           </h2>
-          <div role="tablist" aria-label="Bereiche" class="cb-tabs" onKeyDown={onTabKey} ref={tablist}>
+          <div role="tablist" aria-label={t('ov.areas')} class="cb-tabs" onKeyDown={onTabKey} ref={tablist}>
             <span class="cb-tab-ind" ref={pill} aria-hidden="true" />
             {/* The buttons stay the same nodes while their numbers change, so focus and the pill keep their place. */}
             <For each={TABS as readonly TabId[]}>
               {(id) => {
-                const entry = () => tabs().find((t) => t.id === id);
+                const entry = () => tabs().find((item) => item.id === id);
                 return (
                   <button
                     type="button"
@@ -436,7 +439,7 @@ const Overview: Component = () => {
                       <span class="font-normal tabular-nums opacity-60">{entry()?.count}</span>
                     </Show>
                     <Show when={entry()?.alert}>
-                      <span class="h-1.5 w-1.5 rounded-full bg-red-500" role="img" aria-label="braucht Aufmerksamkeit" />
+                      <span class="h-1.5 w-1.5 rounded-full bg-red-500" role="img" aria-label={t('ov.needsAttention')} />
                     </Show>
                   </button>
                 );

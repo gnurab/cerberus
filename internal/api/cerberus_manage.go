@@ -163,6 +163,9 @@ func cmJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
+	if cmWantsEnglish(w) {
+		v = cmTranslatePayload(v)
+	}
 	_ = json.NewEncoder(w).Encode(v)
 }
 
@@ -196,13 +199,15 @@ func (m *cerberusManage) guestPath(kind string, vmid int) string {
 func (m *cerberusManage) nodePath() string { return "/nodes/" + url.PathEscape(m.cfg.Node) }
 
 func (m *cerberusManage) serve(w http.ResponseWriter, req *http.Request) {
+	rawWriter := w // the console WebSocket needs the unwrapped writer
+	w = cmWithLang(w, req)
 	if _, _, err := m.load(); err != nil {
 		cmFail(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
 	route := strings.TrimPrefix(req.URL.Path, cerberusManagePrefix)
 	if route == "guest/console/ws" {
-		m.consoleWS(w, req) // long-lived; must not run under the request timeout below
+		m.consoleWS(rawWriter, req) // long-lived; must not run under the request timeout below
 		return
 	}
 	ctx, cancel := context.WithTimeout(req.Context(), 45*time.Second)

@@ -31,7 +31,7 @@ und ein unabhängiges Projekt, siehe [NOTICE.md](NOTICE.md).
 | Bereich | Deutsch |
 | --- | --- |
 | Navigation, Kopf- und Fußzeile | ja |
-| Übersicht/Verwaltung (Cerberus-eigene Reiter) | ja (nur Deutsch) |
+| Übersicht/Verwaltung (Cerberus-eigene Reiter) | ja, Deutsch und Englisch |
 | Verfügbarkeit | ja |
 | Proxmox (Übersicht, Knoten, Backups, Ceph, Replikation, Mail Gateway) | ja |
 | Docker, Workloads, Maschinen, Alarme, gemeinsame Bausteine | siehe [TRANSLATION.md](TRANSLATION.md) |
@@ -196,6 +196,8 @@ Schlüssel **des Hosts selbst** ändern darf:
 
 Mit `true` ist jeder Cerberus-Administrator praktisch root auf dem Host. Der Helfer
 entfernt nie Proxmox' eigenen Schlüssel und nie den letzten Schlüssel eines Benutzers.
+
+Die Statustexte, die diese beiden Helfer selbst schreiben, sind Deutsch.
 
 Der Reiter *Sicherung* (GitLab-Backups) braucht einen weiteren Helfer, der in diesem
 Repository nicht enthalten ist; ohne ihn bleibt der Reiter leer.

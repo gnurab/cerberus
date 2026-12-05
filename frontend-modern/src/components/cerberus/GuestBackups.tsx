@@ -1,6 +1,7 @@
 import { For, Show, createSignal, onMount, type Component } from 'solid-js';
 
 import { Button } from '@/components/shared/Button';
+import { getActiveLocale, t } from '@/i18n';
 
 import { sizeText } from './ExtrasSections';
 import { Field, INPUT, Modal, call, errorText } from './manageUi';
@@ -33,7 +34,7 @@ type Runner = (label: string, path: string, body: unknown, vmid?: number) => Pro
 
 const when = (unix?: number) =>
   unix
-    ? new Intl.DateTimeFormat('de-DE', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(unix * 1000))
+    ? new Intl.DateTimeFormat(getActiveLocale() === 'de' ? 'de-DE' : getActiveLocale(), { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(unix * 1000))
     : '–';
 
 export const GuestBackups: Component<{ guest: GuestRef; run: Runner; onClose: () => void }> = (props) => {
@@ -100,7 +101,7 @@ export const GuestBackups: Component<{ guest: GuestRef; run: Runner; onClose: ()
   const doRestore = () => {
     const b = restore();
     if (!b) return;
-    void act(`Wiederherstellen von ${guestName()}`, 'guest/backup/restore', { ...ref(), volid: b.volid, confirm: confirm() }).then(() => {
+    void act(t('ov.bak.opRestore', { name: guestName() }), 'guest/backup/restore', { ...ref(), volid: b.volid, confirm: confirm() }).then(() => {
       if (!error()) {
         setRestore(null);
         setConfirm('');
@@ -109,32 +110,30 @@ export const GuestBackups: Component<{ guest: GuestRef; run: Runner; onClose: ()
   };
 
   return (
-    <Modal title={`${guestName()} · Snapshots & Sicherungen`} onClose={props.onClose} wide>
+    <Modal title={t('ov.bak.title', { name: guestName() })} onClose={props.onClose} wide>
       <div class="space-y-6">
         <section>
           <h3 class="mb-1 text-sm font-semibold text-base-content">Snapshots</h3>
           <p class="mb-3 text-xs text-muted">
-            Ein Snapshot hält den jetzigen Zustand fest – ideal direkt vor einem Update. Zurücksetzen verwirft alles, was
-            danach geändert wurde.
+            {t('ov.bak.snapshotsIntro')}
           </p>
           <Show
             when={supported() !== false}
             fallback={
               <p class="rounded-md border border-border bg-surface-hover px-3 py-2 text-sm text-muted">
-                Für diesen Gast sind keine Snapshots möglich: Seine Festplatte liegt als Rohabbild auf einem
-                Verzeichnis-Speicher, und der kann das nicht. Nutze stattdessen unten eine Sicherung.
+                {t('ov.bak.noSnapshotsPossible')}
               </p>
             }
           >
             <div class="grid gap-2 sm:grid-cols-[12rem_1fr_auto]">
-              <input class={INPUT} placeholder="Name, z. B. vor-update" value={snapName()} onInput={(e) => setSnapName(e.currentTarget.value)} />
-              <input class={INPUT} placeholder="Notiz (optional)" value={snapNote()} onInput={(e) => setSnapNote(e.currentTarget.value)} />
+              <input class={INPUT} placeholder={t('ov.bak.phSnapName')} value={snapName()} onInput={(e) => setSnapName(e.currentTarget.value)} />
+              <input class={INPUT} placeholder={t('ov.bak.phNote')} value={snapNote()} onInput={(e) => setSnapNote(e.currentTarget.value)} />
               <Button variant="primary" size="sm" disabled={busy() || !snapName().trim()} onClick={() => void createSnapshot()}>
-                Snapshot erstellen
+                {t('ov.bak.createSnapshot')}
               </Button>
             </div>
             <div class="mt-2 divide-y divide-border rounded-md border border-border">
-              <For each={snapshots()} fallback={<p class="px-3 py-3 text-sm text-muted">Noch keine Snapshots.</p>}>
+              <For each={snapshots()} fallback={<p class="px-3 py-3 text-sm text-muted">{t('ov.bak.noSnapshots')}</p>}>
                 {(s) => (
                   <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
                     <div class="min-w-0">
@@ -149,17 +148,17 @@ export const GuestBackups: Component<{ guest: GuestRef; run: Runner; onClose: ()
                         variant={armed() === `rb:${s.name}` ? 'warningSolid' : 'secondary'}
                         size="xs"
                         disabled={busy()}
-                        onClick={() => twoStep(`rb:${s.name}`, () => void act(`Zurücksetzen auf ${s.name}`, 'guest/snapshot/rollback', { ...ref(), name: s.name }))}
+                        onClick={() => twoStep(`rb:${s.name}`, () => void act(t('ov.bak.opRollback', { name: s.name }), 'guest/snapshot/rollback', { ...ref(), name: s.name }))}
                       >
-                        {armed() === `rb:${s.name}` ? 'Wirklich zurücksetzen?' : 'Zurücksetzen'}
+                        {armed() === `rb:${s.name}` ? t('ov.bak.reallyRollback') : t('ov.bak.rollback')}
                       </Button>
                       <Button
                         variant={armed() === `sd:${s.name}` ? 'danger' : 'dangerGhost'}
                         size="xs"
                         disabled={busy()}
-                        onClick={() => twoStep(`sd:${s.name}`, () => void act(`Löschen von Snapshot ${s.name}`, 'guest/snapshot/delete', { ...ref(), name: s.name }))}
+                        onClick={() => twoStep(`sd:${s.name}`, () => void act(t('ov.bak.opDeleteSnapshot', { name: s.name }), 'guest/snapshot/delete', { ...ref(), name: s.name }))}
                       >
-                        {armed() === `sd:${s.name}` ? 'Wirklich löschen?' : 'Löschen'}
+                        {armed() === `sd:${s.name}` ? t('ov.bak.reallyDelete') : t('ov.delete')}
                       </Button>
                     </div>
                   </div>
@@ -170,14 +169,13 @@ export const GuestBackups: Component<{ guest: GuestRef; run: Runner; onClose: ()
         </section>
 
         <section>
-          <h3 class="mb-1 text-sm font-semibold text-base-content">Sicherungen</h3>
+          <h3 class="mb-1 text-sm font-semibold text-base-content">{t('ov.backups')}</h3>
           <p class="mb-3 text-xs text-muted">
-            Eine Sicherung ist eine vollständige Kopie des Gasts als Datei. Sie liegt auf demselben Server – gegen einen
-            Ausfall des ganzen Servers hilft sie nicht.
+            {t('ov.bak.backupsIntro')}
           </p>
           <div class="flex flex-wrap items-center gap-2">
             <Show when={storages().length > 1}>
-              <select class={`${INPUT} w-auto`} value={storage()} onChange={(e) => setStorage(e.currentTarget.value)} aria-label="Speicher">
+              <select class={`${INPUT} w-auto`} value={storage()} onChange={(e) => setStorage(e.currentTarget.value)} aria-label={t('ov.bak.storage')}>
                 <For each={storages()}>{(s) => <option value={s}>{s}</option>}</For>
               </select>
             </Show>
@@ -185,16 +183,16 @@ export const GuestBackups: Component<{ guest: GuestRef; run: Runner; onClose: ()
               variant="primary"
               size="sm"
               disabled={busy() || !storage()}
-              onClick={() => void act(`Sicherung von ${guestName()}`, 'guest/backup/create', { vmid: props.guest.vmid, storage: storage(), mode: 'snapshot' })}
+              onClick={() => void act(t('ov.bak.opBackup', { name: guestName() }), 'guest/backup/create', { vmid: props.guest.vmid, storage: storage(), mode: 'snapshot' })}
             >
-              Jetzt sichern
+              {t('ov.bak.backupNow')}
             </Button>
             <Show when={storages().length === 0 && supported() !== null}>
-              <span class="text-sm text-amber-300">Kein Speicher für Sicherungen eingerichtet.</span>
+              <span class="text-sm text-amber-300">{t('ov.bak.noBackupStorage')}</span>
             </Show>
           </div>
           <div class="mt-2 divide-y divide-border rounded-md border border-border">
-            <For each={backups()} fallback={<p class="px-3 py-3 text-sm text-muted">Noch keine Sicherungen.</p>}>
+            <For each={backups()} fallback={<p class="px-3 py-3 text-sm text-muted">{t('ov.bak.noBackups')}</p>}>
               {(b) => (
                 <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
                   <div class="min-w-0">
@@ -207,15 +205,15 @@ export const GuestBackups: Component<{ guest: GuestRef; run: Runner; onClose: ()
                   </div>
                   <div class="flex gap-1.5">
                     <Button variant="secondary" size="xs" disabled={busy()} onClick={() => { setRestore(b); setConfirm(''); setError(''); }}>
-                      Wiederherstellen
+                      {t('ov.bak.restore')}
                     </Button>
                     <Button
                       variant={armed() === `bd:${b.volid}` ? 'danger' : 'dangerGhost'}
                       size="xs"
                       disabled={busy() || Boolean(b.protected)}
-                      onClick={() => twoStep(`bd:${b.volid}`, () => void act('Löschen der Sicherung', 'guest/backup/delete', { vmid: props.guest.vmid, volid: b.volid }))}
+                      onClick={() => twoStep(`bd:${b.volid}`, () => void act(t('ov.bak.opDeleteBackup'), 'guest/backup/delete', { vmid: props.guest.vmid, volid: b.volid }))}
                     >
-                      {armed() === `bd:${b.volid}` ? 'Wirklich löschen?' : 'Löschen'}
+                      {armed() === `bd:${b.volid}` ? t('ov.bak.reallyDelete') : t('ov.delete')}
                     </Button>
                   </div>
                 </div>
@@ -227,25 +225,24 @@ export const GuestBackups: Component<{ guest: GuestRef; run: Runner; onClose: ()
         <Show when={restore()}>
           {(b) => (
             <section class="rounded-lg border border-amber-500/40 bg-amber-500/10 p-4">
-              <h3 class="text-sm font-semibold text-base-content">Wiederherstellen aus der Sicherung vom {when(b().ctime)}</h3>
+              <h3 class="text-sm font-semibold text-base-content">{t('ov.bak.restoreFrom', { date: when(b().ctime) })}</h3>
               <p class="mt-1 text-sm text-base-content">
-                Der jetzige Zustand von <strong>{guestName()}</strong> wird vollständig durch die Sicherung ersetzt. Alles
-                seither Geänderte geht verloren.
+                {t('ov.bak.restoreWarnPre')} <strong>{guestName()}</strong> {t('ov.bak.restoreWarnPost')}
               </p>
               <Show when={!stopped()}>
-                <p class="mt-2 text-sm text-amber-300">Der Gast läuft noch. Stoppe ihn zuerst.</p>
+                <p class="mt-2 text-sm text-amber-300">{t('ov.guestStillRunning')}</p>
               </Show>
               <div class="mt-3">
-                <Field label={`Zur Bestätigung den Namen eingeben: ${guestName()}`}>
+                <Field label={t('ov.confirmName', { name: guestName() })}>
                   <input class={INPUT} value={confirm()} onInput={(e) => setConfirm(e.currentTarget.value)} autocomplete="off" />
                 </Field>
               </div>
               <div class="mt-3 flex justify-end gap-2">
                 <Button variant="ghost" size="sm" onClick={() => setRestore(null)}>
-                  Abbrechen
+                  {t('ov.cancel')}
                 </Button>
                 <Button variant="danger" size="sm" disabled={busy() || !stopped() || confirm().trim() !== guestName()} onClick={doRestore}>
-                  {busy() ? 'Bitte warten …' : 'Jetzt wiederherstellen'}
+                  {busy() ? t('ov.pleaseWait') : t('ov.bak.restoreNow')}
                 </Button>
               </div>
             </section>
@@ -253,7 +250,7 @@ export const GuestBackups: Component<{ guest: GuestRef; run: Runner; onClose: ()
         </Show>
 
         <Show when={busy()}>
-          <p class="text-sm text-muted">Vorgang läuft … das Fenster kann offen bleiben.</p>
+          <p class="text-sm text-muted">{t('ov.bak.inProgress')}</p>
         </Show>
         <Show when={error()}>
           <p class="text-sm text-red-400">{error()}</p>

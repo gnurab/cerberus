@@ -628,6 +628,10 @@ class ApiClient {
       }
     };
     checkExpectedOrg();
+    // Lets the management API answer in the interface language (see cerberus_manage_lang.go).
+    if (typeof document !== 'undefined' && document.documentElement.lang) {
+      finalHeaders['X-Cerberus-Lang'] = document.documentElement.lang;
+    }
     if (expectedOrgID !== undefined) {
       finalHeaders[ORG_HEADER_NAME] = expectedOrgID;
     }

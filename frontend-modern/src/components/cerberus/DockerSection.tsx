@@ -1,6 +1,7 @@
 import { For, Show, createMemo, createSignal, onCleanup, onMount, type Component } from 'solid-js';
 
 import { Button } from '@/components/shared/Button';
+import { t } from '@/i18n';
 import {
   ActionMenu,
   Field,
@@ -108,10 +109,10 @@ export const DockerSection: Component<{ onData?: (hosts: DockerHost[]) => void }
 
   const act = async (label: string, id: string, work: () => Promise<unknown>) => {
     setPending((p) => ({ ...p, [id]: true }));
-    setNotice({ kind: 'busy', text: `${label} läuft …` });
+    setNotice({ kind: 'busy', text: t('ovx.docker.busy', { label }) });
     try {
       await work();
-      setNotice({ kind: 'ok', text: `${label} abgeschlossen.` });
+      setNotice({ kind: 'ok', text: t('ovx.docker.done', { label }) });
     } catch (error) {
       setNotice({ kind: 'error', text: errorText(error) });
       throw error;
@@ -122,8 +123,14 @@ export const DockerSection: Component<{ onData?: (hosts: DockerHost[]) => void }
   };
 
   const power = (c: DockerContainer, action: 'start' | 'stop' | 'restart') => {
-    const labels = { start: 'Start', stop: 'Stopp', restart: 'Neustart' };
-    void act(`${labels[action]} von ${nameOf(c)}`, c.Id, () =>
+    const name = nameOf(c);
+    const label =
+      action === 'start'
+        ? t('ovx.docker.labelStart', { name })
+        : action === 'stop'
+          ? t('ovx.docker.labelStop', { name })
+          : t('ovx.docker.labelRestart', { name });
+    void act(label, c.Id, () =>
       call('docker/action', { host: host()?.name, id: c.Id, action }),
     ).catch(() => undefined);
   };
@@ -153,11 +160,11 @@ export const DockerSection: Component<{ onData?: (hosts: DockerHost[]) => void }
       const data = await call<{ job: { state: string; step: string; error?: string } }>(
         `docker/job?id=${encodeURIComponent(jobId)}`,
       );
-      if (data.job.state === 'error') throw new Error(data.job.error || `${label} fehlgeschlagen`);
+      if (data.job.state === 'error') throw new Error(data.job.error || t('ovx.docker.jobFailed', { label }));
       if (data.job.state === 'done') return;
       setNotice({ kind: 'busy', text: `${label}: ${data.job.step}` });
     }
-    throw new Error(`${label} dauert ungewöhnlich lange`);
+    throw new Error(t('ovx.docker.jobSlow', { label }));
   };
 
   const DialogFooter: Component<{ confirm: string; onConfirm: () => void; danger?: boolean; disabled?: boolean }> = (
@@ -169,7 +176,7 @@ export const DockerSection: Component<{ onData?: (hosts: DockerHost[]) => void }
       </Show>
       <div class="mt-5 flex justify-end gap-2">
         <Button variant="ghost" size="sm" onClick={() => setDialog({ type: 'none' })}>
-          Abbrechen
+          {t('ovx.docker.cancel')}
         </Button>
         <Button
           variant={props.danger ? 'danger' : 'primary'}
@@ -177,7 +184,7 @@ export const DockerSection: Component<{ onData?: (hosts: DockerHost[]) => void }
           disabled={submitting() || props.disabled}
           onClick={props.onConfirm}
         >
-          {submitting() ? 'Bitte warten …' : props.confirm}
+          {submitting() ? t('ovx.docker.pleaseWait') : props.confirm}
         </Button>
       </div>
     </>
@@ -196,8 +203,8 @@ export const DockerSection: Component<{ onData?: (hosts: DockerHost[]) => void }
 
     const create = () =>
       submit(async () => {
-        const label = `Erstellen von ${name().trim()}`;
-        setNotice({ kind: 'busy', text: `${label} läuft …` });
+        const label = t('ovx.docker.labelCreate', { name: name().trim() });
+        setNotice({ kind: 'busy', text: t('ovx.docker.busy', { label }) });
         try {
           const data = await call<{ job: string }>('docker/create', {
             host: host()?.name,
@@ -215,7 +222,7 @@ export const DockerSection: Component<{ onData?: (hosts: DockerHost[]) => void }
             start: start(),
           });
           await followJob(data.job, label);
-          setNotice({ kind: 'ok', text: `${label} abgeschlossen.` });
+          setNotice({ kind: 'ok', text: t('ovx.docker.done', { label }) });
         } catch (error) {
           setNotice(null);
           throw error;
@@ -225,45 +232,45 @@ export const DockerSection: Component<{ onData?: (hosts: DockerHost[]) => void }
       });
 
     return (
-      <Modal title="Docker-Container erstellen" onClose={() => setDialog({ type: 'none' })} wide>
+      <Modal title={t('ovx.docker.createTitle')} onClose={() => setDialog({ type: 'none' })} wide>
         <div class="grid gap-3 sm:grid-cols-2">
-          <Field label="Name">
-            <input class={INPUT} value={name()} onInput={(e) => setName(e.currentTarget.value)} placeholder="z. B. webserver" />
+          <Field label={t('ovx.docker.name')}>
+            <input class={INPUT} value={name()} onInput={(e) => setName(e.currentTarget.value)} placeholder={t('ovx.docker.namePlaceholder')} />
           </Field>
-          <Field label="Image" hint="Wie bei docker run, z. B. nginx:alpine">
+          <Field label="Image" hint={t('ovx.docker.imageHint')}>
             <input class={INPUT} value={image()} onInput={(e) => setImage(e.currentTarget.value)} placeholder="nginx:alpine" />
           </Field>
           <div class="sm:col-span-2">
-            <Field label="Ports" hint="Host:Container, mehrere mit Komma – z. B. 8080:80, 8443:443">
+            <Field label="Ports" hint={t('ovx.docker.portsHint')}>
               <input class={INPUT} value={ports()} onInput={(e) => setPorts(e.currentTarget.value)} placeholder="8080:80" />
             </Field>
           </div>
-          <Field label="Umgebungsvariablen" hint="Eine pro Zeile: NAME=Wert">
+          <Field label={t('ovx.docker.env')} hint={t('ovx.docker.envHint')}>
             <textarea class={`${INPUT} h-24 font-mono text-xs`} value={env()} onInput={(e) => setEnv(e.currentTarget.value)} />
           </Field>
-          <Field label="Volumes" hint="Eine pro Zeile: name:/pfad oder /host/pfad:/pfad">
+          <Field label="Volumes" hint={t('ovx.docker.volumesHint')}>
             <textarea class={`${INPUT} h-24 font-mono text-xs`} value={volumes()} onInput={(e) => setVolumes(e.currentTarget.value)} />
           </Field>
-          <Field label="Arbeitsspeicher-Limit (MB)" hint="0 = kein Limit">
+          <Field label={t('ovx.docker.memoryLimit')} hint={t('ovx.docker.noLimit')}>
             <input class={INPUT} type="number" min="0" step="64" value={memory()} onInput={(e) => setMemory(Number(e.currentTarget.value))} />
           </Field>
-          <Field label="CPU-Limit (Kerne)" hint="0 = kein Limit, z. B. 0.5 oder 2">
+          <Field label={t('ovx.docker.cpuLimit')} hint={t('ovx.docker.noLimitCpu')}>
             <input class={INPUT} type="number" min="0" step="0.1" value={cpus()} onInput={(e) => setCpus(Number(e.currentTarget.value))} />
           </Field>
-          <Field label="Neustart-Regel">
+          <Field label={t('ovx.docker.restartPolicy')}>
             <select class={INPUT} value={restart()} onChange={(e) => setRestart(e.currentTarget.value)}>
-              <option value="unless-stopped">Immer, außer manuell gestoppt</option>
-              <option value="always">Immer</option>
-              <option value="on-failure">Nur bei Absturz</option>
-              <option value="no">Nie</option>
+              <option value="unless-stopped">{t('ovx.docker.restartUnlessStopped')}</option>
+              <option value="always">{t('ovx.docker.restartAlways')}</option>
+              <option value="on-failure">{t('ovx.docker.restartOnFailure')}</option>
+              <option value="no">{t('ovx.docker.restartNo')}</option>
             </select>
           </Field>
           <label class="flex items-center gap-2 self-end pb-2 text-sm text-base-content">
             <input type="checkbox" checked={start()} onChange={(e) => setStart(e.currentTarget.checked)} />
-            Nach dem Erstellen starten
+            {t('ovx.docker.startAfterCreate')}
           </label>
         </div>
-        <DialogFooter confirm="Erstellen" disabled={!name().trim() || !image().trim()} onConfirm={create} />
+        <DialogFooter confirm={t('ovx.docker.create')} disabled={!name().trim() || !image().trim()} onConfirm={create} />
       </Modal>
     );
   };
@@ -285,25 +292,24 @@ export const DockerSection: Component<{ onData?: (hosts: DockerHost[]) => void }
     });
     const save = () =>
       submit(() =>
-        act(`Ändern von ${nameOf(props.container)}`, props.container.Id, () =>
+        act(t('ovx.docker.labelEdit', { name: nameOf(props.container) }), props.container.Id, () =>
           call('docker/update', { host: host()?.name, id: props.container.Id, memoryMB: memory(), cpus: cpus() }),
         ),
       );
     return (
       <Modal title={`${nameOf(props.container)} – Limits`} onClose={() => setDialog({ type: 'none' })}>
         <div class="grid gap-3 sm:grid-cols-2">
-          <Field label="Arbeitsspeicher-Limit (MB)" hint="0 = unverändert lassen">
+          <Field label={t('ovx.docker.memoryLimit')} hint={t('ovx.docker.keepLimit')}>
             <input class={INPUT} type="number" min="0" step="64" value={memory()} onInput={(e) => setMemory(Number(e.currentTarget.value))} />
           </Field>
-          <Field label="CPU-Limit (Kerne)" hint="0 = unverändert lassen">
+          <Field label={t('ovx.docker.cpuLimit')} hint={t('ovx.docker.keepLimit')}>
             <input class={INPUT} type="number" min="0" step="0.1" value={cpus()} onInput={(e) => setCpus(Number(e.currentTarget.value))} />
           </Field>
         </div>
         <p class="mt-3 text-xs text-muted">
-          Limits greifen sofort, auch bei laufendem Container. Ports, Volumes und Image lassen sich nachträglich nicht
-          ändern – dafür den Container neu erstellen.
+          {t('ovx.docker.limitsNote')}
         </p>
-        <DialogFooter confirm="Speichern" disabled={!ready() || (memory() === 0 && cpus() === 0)} onConfirm={save} />
+        <DialogFooter confirm={t('ovx.docker.save')} disabled={!ready() || (memory() === 0 && cpus() === 0)} onConfirm={save} />
       </Modal>
     );
   };
@@ -314,35 +320,48 @@ export const DockerSection: Component<{ onData?: (hosts: DockerHost[]) => void }
     const running = () => props.container.State === 'running';
     const remove = () =>
       submit(() =>
-        act(`Löschen von ${name()}`, props.container.Id, () =>
+        act(t('ovx.docker.labelDelete', { name: name() }), props.container.Id, () =>
           call('docker/delete', { host: host()?.name, id: props.container.Id, confirm: confirm() }),
         ),
       );
     return (
-      <Modal title="Docker-Container löschen" onClose={() => setDialog({ type: 'none' })}>
+      <Modal title={t('ovx.docker.deleteTitle')} onClose={() => setDialog({ type: 'none' })}>
         <p class="text-sm text-base-content">
-          <strong>{name()}</strong> wird endgültig gelöscht. Benannte Volumes bleiben erhalten, alles andere im
-          Container geht verloren.
+          <strong>{name()}</strong> {t('ovx.docker.deleteText')}
         </p>
         <Show when={running()}>
-          <p class="mt-2 text-sm text-amber-400">Der Container läuft noch. Stoppe ihn zuerst.</p>
+          <p class="mt-2 text-sm text-amber-400">{t('ovx.docker.stillRunning')}</p>
         </Show>
         <div class="mt-4">
-          <Field label={`Zur Bestätigung den Namen eingeben: ${name()}`}>
+          <Field label={t('ovx.docker.confirmName', { name: name() })}>
             <input class={INPUT} value={confirm()} onInput={(e) => setConfirm(e.currentTarget.value)} autocomplete="off" />
           </Field>
         </div>
-        <DialogFooter confirm="Endgültig löschen" danger disabled={confirm().trim() !== name() || running()} onConfirm={remove} />
+        <DialogFooter confirm={t('ovx.docker.deleteForever')} danger disabled={confirm().trim() !== name() || running()} onConfirm={remove} />
       </Modal>
     );
   };
 
   const stateTone = (state: string): Tone =>
     state === 'running' ? 'ok' : state === 'exited' || state === 'created' ? 'off' : 'warn';
-  const stateLabel = (state: string) =>
-    ({ running: 'läuft', exited: 'gestoppt', created: 'erstellt', paused: 'pausiert', restarting: 'startet neu', dead: 'defekt' })[
-      state
-    ] ?? state;
+  const stateLabel = (state: string) => {
+    switch (state) {
+      case 'running':
+        return t('ovx.docker.stateRunning');
+      case 'exited':
+        return t('ovx.docker.stateExited');
+      case 'created':
+        return t('ovx.docker.stateCreated');
+      case 'paused':
+        return t('ovx.docker.statePaused');
+      case 'restarting':
+        return t('ovx.docker.stateRestarting');
+      case 'dead':
+        return t('ovx.docker.stateDead');
+      default:
+        return state;
+    }
+  };
   const [menu, setMenu] = createSignal<{ id: string; position: MenuPosition } | null>(null);
   const menuItems = createMemo<MenuItem[]>(() => {
     const c = containers().find((container) => container.Id === menu()?.id);
@@ -351,23 +370,23 @@ export const DockerSection: Component<{ onData?: (hosts: DockerHost[]) => void }
     const powerItems: MenuItem[] =
       c.State === 'running'
         ? [
-            { label: 'Neu starten', disabled: busy, onSelect: () => power(c, 'restart') },
-            { label: 'Stoppen', disabled: busy, danger: true, onSelect: () => power(c, 'stop') },
+            { label: t('ovx.docker.restart'), disabled: busy, onSelect: () => power(c, 'restart') },
+            { label: t('ovx.docker.stop'), disabled: busy, danger: true, onSelect: () => power(c, 'stop') },
           ]
         : [];
     return [
       ...powerItems,
-      { label: 'Limits ändern', divider: powerItems.length > 0, disabled: busy, onSelect: () => openDialog({ type: 'edit', container: c }) },
-      { label: 'Löschen', divider: true, danger: true, disabled: busy, onSelect: () => openDialog({ type: 'delete', container: c }) },
+      { label: t('ovx.docker.editLimits'), divider: powerItems.length > 0, disabled: busy, onSelect: () => openDialog({ type: 'edit', container: c }) },
+      { label: t('ovx.docker.delete'), divider: true, danger: true, disabled: busy, onSelect: () => openDialog({ type: 'delete', container: c }) },
     ];
   });
   const summary = () => {
     const h = host();
-    if (!h) return loaded() ? 'Kein Docker-Host eingerichtet' : undefined;
+    if (!h) return loaded() ? t('ovx.docker.noHost') : undefined;
     if (h.error) return undefined;
     const running = containers().filter((c) => c.State === 'running').length;
     const count = containers().length;
-    return `${count === 0 ? 'Noch keine Container' : `${running} von ${count} laufen`} · Host ${h.name} · Docker ${h.info?.ServerVersion ?? ''}`;
+    return `${count === 0 ? t('ovx.docker.summaryNone') : t('ovx.docker.summaryRunning', { running, count })} · Host ${h.name} · Docker ${h.info?.ServerVersion ?? ''}`;
   };
 
   return (
@@ -380,12 +399,12 @@ export const DockerSection: Component<{ onData?: (hosts: DockerHost[]) => void }
         actions={
           <>
             <Show when={hosts().length > 1}>
-              <select class={`${INPUT} w-auto py-1.5`} value={host()?.name} onChange={(e) => setSelected(e.currentTarget.value)} aria-label="Docker-Host">
+              <select class={`${INPUT} w-auto py-1.5`} value={host()?.name} onChange={(e) => setSelected(e.currentTarget.value)} aria-label={t('ovx.docker.hostLabel')}>
                 <For each={hosts()}>{(entry) => <option value={entry.name}>{entry.name}</option>}</For>
               </select>
             </Show>
             <Button variant="primary" size="sm" disabled={!host() || Boolean(host()?.error)} onClick={() => openDialog({ type: 'create' })}>
-              Container anlegen
+              {t('ovx.docker.createContainer')}
             </Button>
           </>
         }
@@ -395,11 +414,11 @@ export const DockerSection: Component<{ onData?: (hosts: DockerHost[]) => void }
             <table class={TABLE}>
               <thead class={THEAD}>
                 <tr class="border-b border-border">
-                  <th class={TH}>Name</th>
-                  <th class={TH}>Status</th>
+                  <th class={TH}>{t('ovx.docker.name')}</th>
+                  <th class={TH}>{t('ovx.docker.status')}</th>
                   <th class={`${TH} hidden md:table-cell`}>Ports</th>
                   <th class={TH}>
-                    <span class="sr-only">Aktionen</span>
+                    <span class="sr-only">{t('ovx.docker.actions')}</span>
                   </th>
                 </tr>
               </thead>
@@ -409,9 +428,9 @@ export const DockerSection: Component<{ onData?: (hosts: DockerHost[]) => void }
                   fallback={
                     <tr>
                       <td colSpan={4} class="px-5 py-10 text-center text-muted">
-                        <Show when={loaded()} fallback="Wird geladen …">
-                          <Show when={host()} fallback="Es ist noch kein Docker-Host eingerichtet.">
-                            Noch keine Docker-Container. Lege mit „Container anlegen“ den ersten an.
+                        <Show when={loaded()} fallback={t('ovx.docker.loading')}>
+                          <Show when={host()} fallback={t('ovx.docker.noHostYet')}>
+                            {t('ovx.docker.empty')}
                           </Show>
                         </Show>
                       </td>
@@ -434,11 +453,11 @@ export const DockerSection: Component<{ onData?: (hosts: DockerHost[]) => void }
                         <div class="flex items-center justify-end gap-2">
                           <Show when={c.State !== 'running'}>
                             <Button variant="secondary" size="sm" disabled={pending()[c.Id]} onClick={() => power(c, 'start')}>
-                              Starten
+                              {t('ovx.docker.start')}
                             </Button>
                           </Show>
                           <MoreButton
-                            label={`Weitere Aktionen für ${nameOf(c)}`}
+                            label={t('ovx.docker.moreActionsFor', { name: nameOf(c) })}
                             open={menu()?.id === c.Id}
                             onOpen={(button) => setMenu(menu()?.id === c.Id ? null : { id: c.Id, position: menuPosition(button, 4) })}
                           />
@@ -453,7 +472,7 @@ export const DockerSection: Component<{ onData?: (hosts: DockerHost[]) => void }
         </Show>
       </SectionCard>
       <ActionMenu
-        label="Aktionen für den Container"
+        label={t('ovx.docker.containerActions')}
         position={menuItems().length ? (menu()?.position ?? null) : null}
         items={menuItems()}
         onClose={() => setMenu(null)}

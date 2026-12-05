@@ -1,7 +1,7 @@
 # Stand der Übersetzung
 
 Die Oberfläche ist zweisprachig (Englisch als Quelle, Deutsch als Übersetzung). Der
-Katalog enthält 2893 englische und 2893 deutsche Texte
+Katalog enthält 3380 englische und 3380 deutsche Texte
 (`frontend-modern/src/i18n/messages.ts`, `messages.de.ts`).
 
 Die Tabelle zählt je Bereich die Oberflächen-Dateien (`.tsx`), die bereits an den
@@ -32,8 +32,10 @@ Docker, Workloads, Maschinen, Alarme und die gemeinsamen Bausteine sind zum gro�
 Teil übersetzt, aber noch nicht Seite für Seite im Browser geprüft. Einstellungen,
 Kubernetes, TrueNAS und vSphere sind überwiegend Englisch.
 
-Die Cerberus-eigenen Verwaltungsreiter (`components/cerberus`) sind fest auf Deutsch
-geschrieben und noch nicht an den Katalog angeschlossen.
+Die Cerberus-eigenen Verwaltungsreiter (`pages/Overview.tsx`, `components/cerberus`)
+sind vollständig zweisprachig. Die Meldungen der Verwaltungs-API folgen der Sprache
+der Oberfläche (`internal/api/cerberus_manage_lang.go`); nur die Statustexte der
+Root-Helfer `cerberus-ssh` und `cerberus-collect` sind Deutsch.
 
 Mitmachen: Schlüssel zuerst in beide Katalogdateien eintragen, dann `t('…')` im Code
 verwenden, danach `npx tsc --noEmit -p .` in `frontend-modern` laufen lassen.

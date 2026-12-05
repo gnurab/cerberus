@@ -1,6 +1,7 @@
 import { For, Show, createMemo, createSignal, onCleanup, onMount, type Component } from 'solid-js';
 
 import { Button } from '@/components/shared/Button';
+import { t, type I18nMessageKey } from '@/i18n';
 
 import { agoText, type Extras } from './ExtrasSections';
 import { Field, INPUT, Modal, SectionCard, call, errorText } from './manageUi';
@@ -35,38 +36,44 @@ interface HostInfo {
   tasks?: Task[];
 }
 
-const TASK_NAMES: Record<string, string> = {
-  vzdump: 'Sicherung',
-  vzrestore: 'Container wiederhergestellt',
-  qmrestore: 'VM wiederhergestellt',
-  vzcreate: 'Container erstellt',
-  vzdestroy: 'Container gelöscht',
-  vzstart: 'Container gestartet',
-  vzstop: 'Container gestoppt',
-  vzshutdown: 'Container heruntergefahren',
-  vzreboot: 'Container neu gestartet',
-  qmcreate: 'VM erstellt',
-  qmdestroy: 'VM gelöscht',
-  qmstart: 'VM gestartet',
-  qmstop: 'VM gestoppt',
-  qmshutdown: 'VM heruntergefahren',
-  qmreboot: 'VM neu gestartet',
-  qmsnapshot: 'Snapshot erstellt',
-  qmrollback: 'Snapshot zurückgesetzt',
-  qmdelsnapshot: 'Snapshot gelöscht',
-  vzsnapshot: 'Snapshot erstellt',
-  vzrollback: 'Snapshot zurückgesetzt',
-  vzdelsnapshot: 'Snapshot gelöscht',
-  vncproxy: 'Konsole geöffnet',
-  resize: 'Platte vergrößert',
-  download: 'Download',
-  imgdel: 'Datei gelöscht',
-  aptupdate: 'Updates gesucht',
-  startall: 'Gäste beim Start hochgefahren',
-  stopall: 'Gäste gestoppt',
+const TASK_NAME_KEYS: Record<string, I18nMessageKey> = {
+  vzdump: 'ov.srv.task.vzdump',
+  vzrestore: 'ov.srv.task.vzrestore',
+  qmrestore: 'ov.srv.task.qmrestore',
+  vzcreate: 'ov.srv.task.vzcreate',
+  vzdestroy: 'ov.srv.task.vzdestroy',
+  vzstart: 'ov.srv.task.vzstart',
+  vzstop: 'ov.srv.task.vzstop',
+  vzshutdown: 'ov.srv.task.vzshutdown',
+  vzreboot: 'ov.srv.task.vzreboot',
+  qmcreate: 'ov.srv.task.qmcreate',
+  qmdestroy: 'ov.srv.task.qmdestroy',
+  qmstart: 'ov.srv.task.qmstart',
+  qmstop: 'ov.srv.task.qmstop',
+  qmshutdown: 'ov.srv.task.qmshutdown',
+  qmreboot: 'ov.srv.task.qmreboot',
+  qmsnapshot: 'ov.srv.task.snapshot',
+  qmrollback: 'ov.srv.task.rollback',
+  qmdelsnapshot: 'ov.srv.task.delsnapshot',
+  vzsnapshot: 'ov.srv.task.snapshot',
+  vzrollback: 'ov.srv.task.rollback',
+  vzdelsnapshot: 'ov.srv.task.delsnapshot',
+  vncproxy: 'ov.srv.task.vncproxy',
+  resize: 'ov.srv.task.resize',
+  download: 'ov.srv.task.download',
+  imgdel: 'ov.srv.task.imgdel',
+  aptupdate: 'ov.srv.task.aptupdate',
+  startall: 'ov.srv.task.startall',
+  stopall: 'ov.srv.task.stopall',
 };
 
-const NET_TYPES: Record<string, string> = { bridge: 'Bridge', eth: 'Netzwerkkarte', bond: 'Bündel', vlan: 'VLAN', unknown: 'Sonstige' };
+const NET_TYPE_KEYS: Record<string, I18nMessageKey> = {
+  bridge: 'ov.srv.netBridge',
+  eth: 'ov.srv.netEth',
+  bond: 'ov.srv.netBond',
+  vlan: 'ov.srv.netVlan',
+  unknown: 'ov.srv.netOther',
+};
 
 const HEAD = 'whitespace-nowrap px-4 py-2 font-medium';
 
@@ -113,8 +120,8 @@ export const ServerSection: Component<{ extras: Extras | null }> = (props) => {
       setPower(null);
       setMessage(
         action === 'reboot'
-          ? 'Der Server startet neu. Cerberus ist in ein bis zwei Minuten wieder erreichbar.'
-          : 'Der Server fährt herunter. Einschalten geht nur über den Kundenbereich des Hosters.',
+          ? t('ov.srv.rebootMsg')
+          : t('ov.srv.shutdownMsg'),
       );
     } catch (error) {
       setMessage(errorText(error));
@@ -140,16 +147,16 @@ export const ServerSection: Component<{ extras: Extras | null }> = (props) => {
         title="Server"
         summary={
           info()
-            ? `${info()?.node} · ${updates() === 0 ? 'System aktuell' : `${updates()} Updates verfügbar`}`
+            ? `${info()?.node} · ${updates() === 0 ? t('ov.srv.upToDate') : t('ov.srv.updatesAvailable', { count: updates() })}`
             : loadError() || undefined
         }
         actions={
           <>
             <Button variant="secondary" size="sm" onClick={() => { setPower('reboot'); setConfirm(''); }}>
-              Neu starten
+              {t('ov.restart')}
             </Button>
             <Button variant="dangerOutline" size="sm" onClick={() => { setPower('shutdown'); setConfirm(''); }}>
-              Herunterfahren
+              {t('ov.shutdown')}
             </Button>
           </>
         }
@@ -161,39 +168,39 @@ export const ServerSection: Component<{ extras: Extras | null }> = (props) => {
         <Show when={security()}>
           {(s) => (
             <div class="flex flex-wrap gap-2 border-b border-border px-4 py-3">
-              <Chip ok={s().firewall} label={s().firewall ? 'Firewall aktiv' : 'Firewall aus'} />
-              <Chip ok={s().twoFactor} label={s().twoFactor ? 'Zwei-Faktor aktiv' : 'Zwei-Faktor aus'} />
-              <Chip ok={!s().sshPassword} label={s().sshPassword ? 'SSH nimmt Passwörter an' : 'SSH nur mit Schlüssel'} />
-              <Chip ok={s().fail2ban} label={s().fail2ban ? `Fail2ban aktiv · ${s().banned} gesperrt` : 'Fail2ban aus'} />
+              <Chip ok={s().firewall} label={s().firewall ? t('ov.srv.firewallOn') : t('ov.srv.firewallOff')} />
+              <Chip ok={s().twoFactor} label={s().twoFactor ? t('ov.srv.twoFactorOn') : t('ov.srv.twoFactorOff')} />
+              <Chip ok={!s().sshPassword} label={s().sshPassword ? t('ov.srv.sshPasswords') : t('ov.srv.sshKeysOnly')} />
+              <Chip ok={s().fail2ban} label={s().fail2ban ? t('ov.srv.fail2banOn', { count: s().banned }) : t('ov.srv.fail2banOff')} />
             </div>
           )}
         </Show>
 
         <div class="grid gap-0 xl:grid-cols-2 xl:divide-x xl:divide-border">
           <div>
-            <h3 class="px-4 pt-3 text-xs font-semibold uppercase tracking-wide text-muted">Netzwerk</h3>
+            <h3 class="px-4 pt-3 text-xs font-semibold uppercase tracking-wide text-muted">{t('ov.network')}</h3>
             <div class="overflow-x-auto">
               <table class="w-full text-left text-sm">
                 <thead class="text-xs uppercase tracking-wide text-muted">
                   <tr class="border-b border-border">
-                    <th class={HEAD}>Schnittstelle</th>
-                    <th class={HEAD}>Adresse</th>
+                    <th class={HEAD}>{t('ov.srv.iface')}</th>
+                    <th class={HEAD}>{t('ov.srv.address')}</th>
                     <th class={HEAD}>Status</th>
                   </tr>
                 </thead>
                 <tbody class="divide-y divide-border">
-                  <For each={ifaces()} fallback={<tr><td colSpan={3} class="px-4 py-4 text-muted">{info() ? 'Keine Daten.' : 'Wird geladen …'}</td></tr>}>
+                  <For each={ifaces()} fallback={<tr><td colSpan={3} class="px-4 py-4 text-muted">{info() ? t('ov.srv.noData') : t('ov.loading')}</td></tr>}>
                     {(n) => (
                       <tr>
                         <td class="px-4 py-2">
                           <span class="font-medium text-base-content">{n.iface}</span>
-                          <span class="ml-2 text-xs text-muted">{NET_TYPES[n.type] ?? n.type}</span>
+                          <span class="ml-2 text-xs text-muted">{NET_TYPE_KEYS[n.type] ? t(NET_TYPE_KEYS[n.type]) : n.type}</span>
                         </td>
                         <td class="px-4 py-2 font-mono text-xs text-muted">{n.cidr ?? n.address ?? '–'}</td>
                         <td class="px-4 py-2">
                           <span class="inline-flex items-center gap-2 text-xs text-base-content">
                             <span class={`h-2 w-2 rounded-full ${n.active ? 'bg-emerald-500' : 'bg-slate-500'}`} />
-                            {n.active ? 'aktiv' : 'inaktiv'}
+                            {n.active ? t('ov.srv.active') : t('ov.srv.inactive')}
                           </span>
                         </td>
                       </tr>
@@ -203,11 +210,11 @@ export const ServerSection: Component<{ extras: Extras | null }> = (props) => {
               </table>
             </div>
 
-            <h3 class="px-4 pt-4 text-xs font-semibold uppercase tracking-wide text-muted">Weiterleitungen von außen</h3>
+            <h3 class="px-4 pt-4 text-xs font-semibold uppercase tracking-wide text-muted">{t('ov.srv.forwards')}</h3>
             <div class="overflow-x-auto">
               <table class="w-full text-left text-sm">
                 <tbody class="divide-y divide-border">
-                  <For each={forwards()} fallback={<tr><td class="px-4 py-4 text-muted">{props.extras ? 'Keine eingerichtet.' : 'Wird geladen …'}</td></tr>}>
+                  <For each={forwards()} fallback={<tr><td class="px-4 py-4 text-muted">{props.extras ? t('ov.srv.noneConfigured') : t('ov.loading')}</td></tr>}>
                     {(f) => (
                       <tr>
                         <td class="whitespace-nowrap px-4 py-2 font-mono text-xs text-base-content">Port {f.port}</td>
@@ -223,33 +230,32 @@ export const ServerSection: Component<{ extras: Extras | null }> = (props) => {
               </table>
             </div>
             <p class="px-4 pb-3 pt-2 text-xs text-muted">
-              Netzwerk und Weiterleitungen werden hier nur angezeigt. Änderungen daran können den Server von außen
-              unerreichbar machen und laufen deshalb weiter über die Konfiguration auf dem Server.
+              {t('ov.srv.readOnlyHint')}
             </p>
           </div>
 
           <div class="border-t border-border xl:border-t-0">
-            <h3 class="px-4 pt-3 text-xs font-semibold uppercase tracking-wide text-muted">Letzte Vorgänge</h3>
+            <h3 class="px-4 pt-3 text-xs font-semibold uppercase tracking-wide text-muted">{t('ov.srv.recentTasks')}</h3>
             <ul class="divide-y divide-border">
-              <For each={tasks()} fallback={<li class="px-4 py-4 text-sm text-muted">{info() ? 'Noch keine Vorgänge.' : 'Wird geladen …'}</li>}>
-                {(t) => {
-                  const ok = () => !t.status || t.status === 'OK';
+              <For each={tasks()} fallback={<li class="px-4 py-4 text-sm text-muted">{info() ? t('ov.srv.noTasks') : t('ov.loading')}</li>}>
+                {(task) => {
+                  const ok = () => !task.status || task.status === 'OK';
                   return (
                     <li class="flex items-center justify-between gap-3 px-4 py-2">
                       <div class="min-w-0">
                         <div class="truncate text-sm text-base-content">
-                          {TASK_NAMES[t.type] ?? t.type}
-                          <Show when={t.id}>
-                            <span class="ml-2 text-xs text-muted">{t.id}</span>
+                          {TASK_NAME_KEYS[task.type] ? t(TASK_NAME_KEYS[task.type]) : task.type}
+                          <Show when={task.id}>
+                            <span class="ml-2 text-xs text-muted">{task.id}</span>
                           </Show>
                         </div>
                         <Show when={!ok()}>
-                          <div class="truncate text-xs text-red-400" title={t.status}>{t.status}</div>
+                          <div class="truncate text-xs text-red-400" title={task.status}>{task.status}</div>
                         </Show>
                       </div>
                       <div class="flex shrink-0 items-center gap-2 text-xs text-muted">
-                        {agoText(t.starttime)}
-                        <span class={`h-2 w-2 rounded-full ${!t.endtime ? 'animate-pulse bg-amber-500' : ok() ? 'bg-emerald-500' : 'bg-red-500'}`} />
+                        {agoText(task.starttime)}
+                        <span class={`h-2 w-2 rounded-full ${!task.endtime ? 'animate-pulse bg-amber-500' : ok() ? 'bg-emerald-500' : 'bg-red-500'}`} />
                       </div>
                     </li>
                   );
@@ -262,14 +268,14 @@ export const ServerSection: Component<{ extras: Extras | null }> = (props) => {
 
       <Show when={power()}>
         {(action) => (
-          <Modal title={action() === 'reboot' ? 'Server neu starten' : 'Server herunterfahren'} onClose={() => setPower(null)}>
+          <Modal title={action() === 'reboot' ? t('ov.srv.rebootTitle') : t('ov.srv.shutdownTitle')} onClose={() => setPower(null)}>
             <p class="text-sm text-base-content">
               {action() === 'reboot'
-                ? 'Alle VMs, Container und Webseiten sind für ein bis zwei Minuten nicht erreichbar.'
-                : 'Alle VMs, Container und Webseiten gehen aus. Wieder einschalten lässt sich der Server nur im Kundenbereich des Hosters.'}
+                ? t('ov.srv.rebootWarn')
+                : t('ov.srv.shutdownWarn')}
             </p>
             <div class="mt-4">
-              <Field label={`Zur Bestätigung den Servernamen eingeben: ${info()?.node ?? ''}`}>
+              <Field label={t('ov.srv.confirmServerName', { name: info()?.node ?? '' })}>
                 <input class={INPUT} value={confirm()} onInput={(e) => setConfirm(e.currentTarget.value)} autocomplete="off" />
               </Field>
             </div>
@@ -278,10 +284,10 @@ export const ServerSection: Component<{ extras: Extras | null }> = (props) => {
             </Show>
             <div class="mt-5 flex justify-end gap-2">
               <Button variant="ghost" size="sm" onClick={() => setPower(null)}>
-                Abbrechen
+                {t('ov.cancel')}
               </Button>
               <Button variant="danger" size="sm" disabled={busy() || confirm().trim() !== info()?.node} onClick={() => void doPower()}>
-                {action() === 'reboot' ? 'Jetzt neu starten' : 'Jetzt herunterfahren'}
+                {action() === 'reboot' ? t('ov.srv.rebootNow') : t('ov.srv.shutdownNow')}
               </Button>
             </div>
           </Modal>

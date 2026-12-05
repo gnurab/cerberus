@@ -2,6 +2,7 @@ import RFB from '@novnc/novnc/core/rfb.js';
 import { Show, createSignal, onCleanup, onMount, type Component } from 'solid-js';
 
 import { Button } from '@/components/shared/Button';
+import { t } from '@/i18n';
 
 import { call, errorText } from './manageUi';
 
@@ -45,7 +46,7 @@ export const GuestConsole: Component<{
       });
       rfb.addEventListener('disconnect', (event) => {
         setState('closed');
-        setMessage(event.detail?.clean ? 'Verbindung beendet.' : 'Verbindung verloren.');
+        setMessage(event.detail?.clean ? t('ov.con.ended') : t('ov.con.lost'));
       });
       rfb.addEventListener('credentialsrequired', () => rfb?.sendCredentials({ password: data.password }));
     } catch (error) {
@@ -63,7 +64,7 @@ export const GuestConsole: Component<{
         rfb?.sendKey(ch === '\n' ? 0xff0d : cp < 0x100 ? cp : 0x01000000 + cp);
       }
     } catch {
-      setMessage('Der Browser hat den Zugriff auf die Zwischenablage nicht erlaubt.');
+      setMessage(t('ov.con.clipboardDenied'));
     }
     rfb?.focus();
   };
@@ -85,31 +86,31 @@ export const GuestConsole: Component<{
       class="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 backdrop-blur-sm sm:p-6"
       role="dialog"
       aria-modal="true"
-      aria-label={`Konsole ${title()}`}
+      aria-label={`${t('ov.con.console')} ${title()}`}
     >
       <div ref={frame} class="flex h-full max-h-[900px] w-full max-w-6xl flex-col overflow-hidden rounded-xl border border-border bg-surface shadow-2xl">
         <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2.5">
           <div class="flex min-w-0 items-center gap-2.5">
             <span class={`h-2 w-2 shrink-0 rounded-full ${dot()}`} />
-            <h2 class="truncate text-sm font-semibold text-base-content">Konsole · {title()}</h2>
+            <h2 class="truncate text-sm font-semibold text-base-content">{t('ov.con.console')} · {title()}</h2>
             <Show when={state() === 'connecting'}>
-              <span class="text-xs text-muted">verbindet …</span>
+              <span class="text-xs text-muted">{t('ov.con.connecting')}</span>
             </Show>
           </div>
           <div class="flex flex-wrap gap-1.5">
             <Show when={props.guest.type === 'qemu'}>
               <Button variant="secondary" size="xs" disabled={state() !== 'connected'} onClick={() => rfb?.sendCtrlAltDel()}>
-                Strg+Alt+Entf
+                {t('ov.con.ctrlAltDel')}
               </Button>
             </Show>
             <Button variant="secondary" size="xs" disabled={state() !== 'connected'} onClick={() => void paste()}>
-              Einfügen
+              {t('ov.con.paste')}
             </Button>
             <Button variant="secondary" size="xs" onClick={() => void frame.requestFullscreen?.()}>
-              Vollbild
+              {t('ov.con.fullscreen')}
             </Button>
             <Button variant="ghost" size="xs" onClick={props.onClose}>
-              Schließen
+              {t('ov.ui.close')}
             </Button>
           </div>
         </div>
@@ -119,7 +120,7 @@ export const GuestConsole: Component<{
             <div class="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/80 px-6 text-center">
               <p class={`text-sm ${state() === 'error' ? 'text-red-300' : 'text-base-content'}`}>{message()}</p>
               <Button variant="primary" size="sm" onClick={() => void connect()}>
-                Neu verbinden
+                {t('ov.con.reconnect')}
               </Button>
             </div>
           </Show>
