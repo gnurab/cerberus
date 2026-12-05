@@ -17,6 +17,7 @@
   <a href="#%EF%B8%8F-einstellungen">Einstellungen</a> ·
   <a href="#-verwaltung-managejson">Verwaltung</a> ·
   <a href="#-aktualisieren-und-entfernen">Aktualisieren</a> ·
+  <a href="#-fehlerbehebung">Fehlerbehebung</a> ·
   <a href="#-entwicklung">Entwicklung</a> ·
   <a href="README.md">English</a>
 </p>
@@ -29,8 +30,11 @@ Maschinen – und bringt eine Verwaltungsseite mit, auf der man Gäste anlegt, s
 umkonfiguriert und löscht, Docker-Container steuert und SSH-Schlüssel pflegt.
 
 ```bash
-git clone https://github.com/gnurab/cerberus.git cerberus && cd cerberus && ./install.sh
+curl -fsSL https://raw.githubusercontent.com/gnurab/cerberus/main/install.sh | bash
 ```
+
+Ein Befehl auf einem Proxmox-Host: Er baut Cerberus, bindet den Host an und zeigt am
+Ende Adresse und Einrichtungs-Token. Dauer etwa drei Minuten.
 
 ## ✨ Was Cerberus kann
 
@@ -52,12 +56,32 @@ git clone https://github.com/gnurab/cerberus.git cerberus && cd cerberus && ./in
 
 ### 🛠️ Verwalten
 
-- Gäste (LXC und VM) anlegen, starten, stoppen, ändern, löschen
+- Gäste (LXC und VM) anlegen, starten, stoppen, ändern, löschen; Platte vergrößern
 - Vorlagen und ISOs herunterladen, Konsole im Browser
-- Sicherungen und Snapshots eines Gastes
-- Docker-Container auf eingetragenen Hosts steuern
+- Gäste sichern, wiederherstellen, Snapshots anlegen und zurückrollen
+- Docker: Container auf eingetragenen Hosts starten, stoppen, anlegen, aktualisieren, entfernen
 - SSH-Schlüssel des Hosts und aller Container pflegen
-- Webseiten (nginx) und Datenbanken auf einen Blick
+- Webseiten (nginx, Zertifikate, Antwortzeit) und Datenbanken auf einen Blick
+- den Host selbst neu starten oder herunterfahren
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+### 🗺️ Eine Übersicht
+
+Eine Startseite für den ganzen Server: ein Live-Diagramm, was wo läuft, Last und
+Speicher des Hosts, alle Gäste, Docker-Container, Webseiten, Datenbanken und
+SSH-Schlüssel – jeweils mit eigenem Reiter.
+
+</td>
+<td width="50%" valign="top">
+
+### 🧩 Einfach einzurichten
+
+Ein Installer, kein Docker, keine Pakete von Hand. Auf einem Proxmox-Host legt er die
+API-Token selbst an. `cerberus update` holt eine neue Version.
 
 </td>
 </tr>
@@ -102,13 +126,22 @@ auf Englisch zurück.
 ## 📋 Voraussetzungen
 
 - Debian 12/13 oder Proxmox VE 8/9, `amd64` oder `arm64`, systemd, root-Zugang
-- ca. 2 GB freier Arbeitsspeicher und 3 GB Plattenplatz für den Build
+- 2 GB freier Arbeitsspeicher und 3 GB Plattenplatz für den Build
 - Internetzugang beim Installieren (Go, Node.js und die npm-Pakete werden geladen)
 
 Go und Node.js müssen nicht vorinstalliert sein: Der Installer lädt passende Versionen
-nach `/var/cache/cerberus-build`, ohne das System zu verändern.
+nach `/var/cache/cerberus-build`, ohne das System zu verändern. Auf einem frischen
+Debian-13-Container mit 4 Kernen dauert die ganze Installation zwei bis drei Minuten.
 
 ## 🚀 Installation
+
+Als root, entweder in einer Zeile (der Quellcode landet in `/opt/cerberus-src`):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/gnurab/cerberus/main/install.sh | bash
+```
+
+oder aus einem eigenen Checkout:
 
 ```bash
 git clone https://github.com/gnurab/cerberus.git cerberus
@@ -116,9 +149,27 @@ cd cerberus
 ./install.sh
 ```
 
-Der Installer baut die Oberfläche und den Server aus dem Quellcode, legt den
-Systembenutzer `cerberus` an, installiert nach `/opt/cerberus`, richtet den Dienst
-`cerberus.service` ein und startet ihn. Der Build dauert einige Minuten.
+Der Installer prüft zuerst Arbeitsspeicher, Plattenplatz und den Port, baut die
+Oberfläche und den Server aus dem Quellcode, legt den Systembenutzer `cerberus` an,
+installiert nach `/opt/cerberus`, richtet den Dienst `cerberus.service` ein und startet
+ihn. Am Ende zeigt er die Adresse und den Einrichtungs-Token für die erste Anmeldung.
+
+**Auf einem Proxmox-VE-Host** stellt er drei Fragen (alle gibt es auch als Option):
+
+| Frage | Option | Was passiert |
+| --- | --- | --- |
+| Diesen Host zur Überwachung anbinden? | `--with-proxmox` | Legt den Benutzer `cerberus@pve` mit einem nur lesenden API-Token an und speichert die Verbindung – der Host erscheint direkt nach der ersten Anmeldung. |
+| Verwaltung einschalten? | `--with-management` | Legt `cerberus-manage@pve` mit einem zweiten Token an und schreibt `manage.json` (siehe [Verwaltung](#-verwaltung-managejson)). |
+| Root-Helfer installieren? | `--with-helpers` | Installiert die Helfer für die Reiter *Webseiten*, *Datenbanken* und *SSH-Schlüssel* (siehe [Root-Helfer](#-root-helfer---with-helpers)). |
+
+Ohne Rückfragen, alles auf einmal:
+
+```bash
+./install.sh --all --yes
+```
+
+Auf einem normalen Debian-System wird nichts gefragt; die Proxmox-Server trägt man im
+Browser ein.
 
 ### Optionen
 
@@ -130,9 +181,18 @@ Systembenutzer `cerberus` an, installiert nach `/opt/cerberus`, richtet den Dien
 | `--trusted-proxies CIDR` | Proxys, deren `X-Forwarded-*`-Angaben vertraut wird | `127.0.0.1/32`, wenn `--bind` lokal ist |
 | `--prefix DIR` | Installationsverzeichnis | `/opt/cerberus` |
 | `--data-dir DIR` | Datenverzeichnis | `/etc/cerberus` |
-| `--with-helpers` | Root-Helfer für *Webseiten*, *Datenbanken* und *SSH-Schlüssel* mitinstallieren (nur auf einem Proxmox-Host) | aus |
+| `--with-proxmox` | Proxmox-Host: nur lesender Token und Verbindung zur Überwachung | wird gefragt |
+| `--with-management` | Proxmox-Host: zweiter Token und `manage.json` | wird gefragt |
+| `--with-helpers` | Proxmox-Host: Root-Helfer für *Webseiten*, *Datenbanken* und *SSH-Schlüssel* | wird gefragt |
+| `--all` | Die drei Optionen darüber zusammen | – |
+| `-y`, `--yes` | Nichts fragen; nur tun, was die Optionen sagen | – |
 | `--update` | Neu bauen und nur das Programm ersetzen; Daten und Einstellungen bleiben | – |
 | `--uninstall` | Dienst und Programm entfernen; das Datenverzeichnis bleibt | – |
+| `--purge` | Zusammen mit `--uninstall`: auch Datenverzeichnis und Systembenutzer löschen | – |
+
+Bei der Installation in einer Zeile stehen Optionen hinter `bash -s --`, zum Beispiel
+`curl -fsSL … | bash -s -- --all --yes`. Ein erneuter Lauf auf einer bestehenden
+Installation behält deren Einstellungen und ergänzt nur, was die Optionen verlangen.
 
 Beispiel hinter nginx mit eigenem Hostnamen:
 
@@ -146,15 +206,27 @@ Eine passende nginx-Konfiguration liegt in
 ### Erste Anmeldung
 
 1. Adresse aus der Installer-Ausgabe im Browser öffnen.
-2. Auf dem Server den Einrichtungs-Token abrufen:
+2. Den Einrichtungs-Token aus der Installer-Ausgabe einfügen. Falls er nicht mehr
+   zur Hand ist:
 
    ```bash
    cerberus bootstrap-token
    ```
 
-3. Token im Browser einfügen und das Administratorkonto anlegen.
-4. Unter *Einstellungen* den Proxmox-Server verbinden (API-Token, nur lesend genügt
-   für die Überwachung).
+3. Das Administratorkonto anlegen.
+4. Hat der Installer keinen Proxmox-Host angebunden: unter *Einstellungen* den Server
+   verbinden (API-Token, nur lesend genügt für die Überwachung).
+
+### Der Befehl `cerberus`
+
+| Befehl | Wirkung |
+| --- | --- |
+| `cerberus update` | `git pull` im Quellverzeichnis, neu bauen, neu starten |
+| `cerberus status` | Zustand des Dienstes |
+| `cerberus logs` | Protokoll mitlesen |
+| `cerberus restart` | Dienst neu starten |
+| `cerberus bootstrap-token` | Einrichtungs-Token anzeigen |
+| `cerberus version` | Version und Bauzeit |
 
 ## ⚙️ Einstellungen
 
@@ -212,6 +284,8 @@ Verwaltungsfunktionen (Gäste anlegen, ändern, löschen) nutzt Cerberus bewusst
 **zweiten, getrennten** Token aus `/etc/cerberus/manage.json`. Fehlt die Datei, zeigen
 die Verwaltungsreiter „Verwaltung ist nicht eingerichtet“ – die Überwachung läuft
 trotzdem.
+
+Auf einem Proxmox-Host erledigt `./install.sh --with-management` das alles. Von Hand:
 
 1. In Proxmox einen Benutzer und API-Token mit den nötigen Rechten anlegen (z. B.
    Rollen `PVEVMAdmin` und `PVEDatastoreUser` auf `/`, Rechtetrennung des Tokens
@@ -277,18 +351,31 @@ und laden dessen Agenten – für Cerberus den Agenten wie oben selbst bauen.
 ## 🔄 Aktualisieren und Entfernen
 
 ```bash
-git pull
+cerberus update
 ```
 
-```bash
-./install.sh --update
-```
+holt den aktuellen Quellcode, baut neu und startet neu; Daten und Einstellungen bleiben
+unberührt. (Von Hand dasselbe: `git pull`, dann `./install.sh --update`.)
 
 ```bash
 ./install.sh --uninstall
 ```
 
-`--uninstall` lässt `/etc/cerberus` stehen.
+entfernt Dienst, Programm und Build-Cache und lässt `/etc/cerberus` stehen.
+`--uninstall --purge` löscht auch das Datenverzeichnis und den Systembenutzer. Die vom
+Installer angelegten Proxmox-Benutzer bleiben; entfernen mit
+`pveum user delete cerberus@pve` und `pveum user delete cerberus-manage@pve`.
+
+## 🩺 Fehlerbehebung
+
+| Symptom | Was tun |
+| --- | --- |
+| Der Installer bricht beim Bauen ab | Die letzten Zeilen des Protokolls werden angezeigt; vollständig steht es in `/var/cache/cerberus-build/install.log`. Meist fehlt Arbeitsspeicher – der Maschine 2 GB geben. |
+| `port 7655 is already in use` | Ein anderes Programm (oft Pulse selbst) belegt den Port: `./install.sh --port 7656` |
+| Die Seite öffnet sich nicht | `cerberus status` und `cerberus logs`; prüfen, ob eine Firewall den Port durchlässt |
+| Anmeldung hinter einem Reverse Proxy scheitert oder Links zeigen auf die falsche Adresse | `PULSE_PUBLIC_URL` und `PULSE_TRUSTED_PROXY_CIDRS` in der Drop-in-Datei setzen |
+| Verwaltungsreiter melden „Verwaltung ist nicht eingerichtet“ | `./install.sh --with-management` auf dem Proxmox-Host |
+| *Webseiten*, *Datenbanken* oder *SSH-Schlüssel* bleiben leer | `./install.sh --with-helpers` auf dem Proxmox-Host |
 
 ## 💻 Entwicklung
 
